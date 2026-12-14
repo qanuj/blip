@@ -21,6 +21,7 @@ class Config:
 PRESETS = {
     "1k":  dict(block_size=16,  n_layer=1,  n_head=2,  n_embd=8,    mlp_ratio=2),
     "chat": dict(block_size=384, n_layer=4, n_head=4, n_embd=128,  mlp_ratio=4),  # ~0.85M, conversations
+    "chat-v1.1": dict(block_size=448, n_layer=4, n_head=4, n_embd=136, mlp_ratio=4),  # ~0.95M, friend-style chat
     "1m":  dict(block_size=128, n_layer=4,  n_head=4,  n_embd=144,  mlp_ratio=4),
     "1b":  dict(block_size=1024, n_layer=24, n_head=16, n_embd=1856, mlp_ratio=4),
 }
@@ -77,15 +78,18 @@ class GPT(nn.Module):
         for b in self.blocks:
             x = b(x)
         logits = self.ln_f(x) @ self.tok_emb.weight.T
-        loss = None if targets is None else F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
+        loss = None if targets is None else F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-1)
         return logits, loss
 
     @torch.no_grad()
-    def stream(self, idx, max_new_tokens, temperature=1.0):
-        """Yield one new token id at a time."""
+    def stream(self, idx, max_new_tokens, temperature=1.0, top_k=None):
+        """Yield one new token id at a time. top_k: only sample from the k most likely tokens."""
         for _ in range(max_new_tokens):
             logits, _ = self(idx[:, -self.config.block_size:])
-            probs = F.softmax(logits[:, -1] / max(temperature, 1e-3), dim=-1)
+            logits = logits[:, -1] / max(temperature, 1e-3)
+            if top_k:
+                logits[logits < torch.topk(logits, min(top_k, logits.size(-1))).values[:, -1:]] = -float("inf")
+            probs = F.softmax(logits, dim=-1)
             nxt = torch.multinomial(probs, 1)
             idx = torch.cat([idx, nxt], dim=1)
             yield nxt.item()
@@ -115,8 +119,8 @@ class CharModel:
         ids = [self.stoi[c] for c in self.clean(text)]
         return torch.tensor([ids or [0]])
 
-    def stream(self, prompt, max_new_tokens=200, temperature=0.8):
-        for i in self.model.stream(self.encode(prompt), max_new_tokens, temperature):
+    def stream(self, prompt, max_new_tokens=200, temperature=0.8, top_k=None):
+        for i in self.model.stream(self.encode(prompt), max_new_tokens, temperature, top_k):
             yield self.chars[i]
 
     def chat_prompt(self, messages):
@@ -137,10 +141,10 @@ class CharModel:
             turns = ["user: " + turns[0][-(budget - len("user: ")):]]
         return head + "".join(turns) + tail, dropped
 
-    def reply(self, messages, max_new_tokens=200, temperature=0.8):
+    def reply(self, messages, max_new_tokens=200, temperature=0.8, top_k=None):
         """Yield the bot's reply one char at a time; stops at end of line."""
         prompt, _ = self.chat_prompt(messages)
-        for ch in self.stream(prompt, max_new_tokens, temperature):
+        for ch in self.stream(prompt, max_new_tokens, temperature, top_k):
             if ch == "\n":
                 return
             yield ch
