@@ -223,9 +223,18 @@ def _norm(text):
     return text
 
 
+# irregular word forms a 5-letter stem can't join: "who wrote x" is answered by "x ... written by"
+FORMS = {w: group.split()[0] for group in [
+    "write wrote written writes writing writer author authored", "build built builds builder constructed",
+    "make made makes maker", "sing sang sung sings singer", "draw drew drawn painter painted paint",
+    "discover discovered discoverer discovery", "lead led leads leader", "begin began begun started",
+    "die died dead death", "born birth", "win won wins winner", "speak spoke spoken language languages",
+    "fly flew flown", "run ran runs ceo", "buy bought owns owned owner"] for w in group.split()}
+
+
 def stems(text):
     """Crude stems of content words, with short forms expanded: invented/inventor -> 'inven'."""
-    return {w[:5] for w in content(_norm(text))}
+    return {FORMS.get(w, w)[:5] for w in content(_norm(text))}
 
 
 # words that say what kind of fact is wanted, not what it is about
