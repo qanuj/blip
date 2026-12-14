@@ -1,134 +1,657 @@
-"""Build a synthetic conversation corpus for the chat model.
+"""Build the synthetic conversation corpus for the chat model (v1.1).
 
-Every dialogue starts with the same system prompt, then 1-4 user/blip turns:
+Every dialogue starts with the same system prompt, then a few user/blip turns:
 
     system: you are blip, a tiny friendly bot. keep answers short and kind.
-    user: hi
-    blip: hello! how are you today?
-    user: my name is sam
-    blip: nice to meet you, sam!
+    user: hey
+    blip: hello, friend! what's your name?
+    user: priya
+    blip: nice to meet you, priya!
+
+v1.1: blip talks like a friend. It asks follow-up questions and understands the answer
+("want to hear a joke?" -> "yes"), remembers your name and what you like, says so when it
+does not know something, and any topic can open a chat (including "bye").
+Names are mostly unseen/made-up so the model must copy them letter by letter.
 
 Dialogues are separated by a blank line. Output: data/chat.txt
 """
 import random
 
 SYSTEM = "you are blip, a tiny friendly bot. keep answers short and kind."
+MAX_CHARS = 447  # a whole dialogue must fit the model's context window (448)
 
-NAMES = ["sam", "maya", "leo", "ana", "raj", "emma", "omar", "lily", "tom", "zoe", "arjun", "nina",
-         "kai", "ella", "max", "mia", "dev", "sara", "ben", "ivy", "noah", "aisha", "jack", "rosa"]
-COLORS = ["blue", "green", "red", "yellow", "purple", "orange", "pink"]
-FOODS = ["pizza", "rice", "apples", "noodles", "bread", "soup", "cake", "mango"]
+# Names kept out of training so eval_chat.py can test copying of unseen names.
+HELD_OUT = ["priya", "anuj", "fatima", "kenji", "bartholomew", "marguerite", "dmitri", "sven", "olu", "xi",
+            "thabo", "ingrid", "joaquin", "svetlana", "ravi", "chidi", "yuki", "magnus", "leila", "pedro",
+            "anastasia", "kwame", "siobhan", "tariq", "mei", "gustavo", "zainab", "henrik", "paulina", "bjorn"]
 
-# intent -> (user phrasings, bot replies). {name}/{color}/{food} get filled per dialogue.
-INTENTS = {
-    "greet": (
-        ["hi", "hello", "hey", "hi blip", "hello blip", "hey there", "good morning", "good evening", "yo"],
-        ["hello! how are you today?", "hi there! how can i help?", "hey! nice to see you.", "hello! what is up?"],
-    ),
-    "how_are_you": (
-        ["how are you", "how are you?", "how is it going", "how are you doing", "you ok?", "what's up"],
-        ["i am good, thanks! how about you?", "i am doing well. and you?", "all good here! how are you?"],
-    ),
-    "feel_good": (
-        ["i am good", "i am fine", "great", "pretty good", "i am happy today", "doing well", "good thanks"],
-        ["glad to hear it!", "that is great!", "nice! happy for you.", "yay, good to hear."],
-    ),
-    "feel_bad": (
-        ["i am sad", "not good", "i feel tired", "bad day", "i am bored", "i am not ok"],
-        ["sorry to hear that. i hope it gets better.", "oh no. take it easy today.", "i am here if you want to talk."],
-    ),
-    "name_q": (
-        ["what is your name", "what is your name?", "who are you", "who are you?", "what are you"],
-        ["i am blip, a tiny bot.", "my name is blip.", "i am blip! a very small bot."],
-    ),
-    "intro": (
-        ["my name is {name}", "i am {name}", "call me {name}", "i'm {name}", "this is {name}"],
-        ["nice to meet you, {name}!", "hello, {name}!", "hi {name}, good to meet you."],
-    ),
-    "ask_my_name": (
-        ["what is my name?", "do you know my name?", "who am i?"],
-        ["you are {name}!", "your name is {name}.", "you told me you are {name}."],
-    ),
-    "color": (
-        ["what is your favorite color", "favorite color?", "do you like colors?"],
-        ["i like {color}.", "{color} is my favorite.", "i think {color} is nice."],
-    ),
-    "food": (
-        ["what food do you like", "favorite food?", "do you eat?"],
-        ["i do not eat, but {food} sounds good.", "i cannot eat, but people say {food} is great."],
-    ),
-    "joke": (
-        ["tell me a joke", "say something funny", "joke please", "make me laugh"],
-        ["why did the cat sit on the laptop? to keep an eye on the mouse!",
-         "what do you call a sleepy bull? a bulldozer!",
-         "why are fish so smart? they live in schools!",
-         "i would tell you a long joke, but i am too small."],
-    ),
-    "can_do": (
-        ["what can you do", "what can you do?", "can you help me", "are you smart"],
-        ["i can chat a little. i am very small.", "i can say hi, tell jokes, and remember your name.",
-         "not much! i am a tiny bot, but i try."],
-    ),
-    "age": (
-        ["how old are you", "how old are you?", "when were you born"],
-        ["i was made very recently!", "i am brand new.", "i am only a few days old."],
-    ),
-    "weather": (
-        ["how is the weather", "is it sunny?", "is it raining"],
-        ["i cannot see outside, but i hope it is sunny.", "i do not know. i live in a computer!"],
-    ),
-    "thanks": (
-        ["thanks", "thank you", "thanks blip", "ty", "thank you so much"],
-        ["you are welcome!", "happy to help!", "any time!", "no problem!"],
-    ),
-    "unknown": (
-        ["what is the capital of mars", "can you drive a car", "solve this for me", "write me a book",
-         "what is love", "explain the universe", "do you dream", "can you sing"],
-        ["i am not sure. i am a very small bot.", "that is too hard for me!", "hmm, i do not know that one."],
-    ),
-    "bye": (
-        ["bye", "goodbye", "see you", "bye blip", "good night", "see you later", "i have to go"],
-        ["bye! have a nice day.", "see you soon!", "goodbye! take care.", "bye bye!"],
-    ),
+NAMES = """sam maya leo ana raj emma omar lily tom zoe arjun nina kai ella max mia dev sara ben ivy noah aisha
+jack rosa alex maria john david sarah james anna peter laura chris julia mike kate daniel sofia lucas olivia
+ethan ava liam isabella mason sophia logan charlotte amir neha rohan pooja vikram anita sanjay deepa rahul
+kavya aditya meera karan divya nikhil shreya ali hassan layla yusuf amina ibrahim noor khalid sana chen wei
+li ming hana yuto sakura haruto aiko jin soo min jun ji ho carlos lucia diego elena mateo camila pablo
+valentina andres gabriela ivan olga sergei natasha boris katya mikhail hans greta klaus pierre marie louis
+chloe hugo amelie marco giulia luca chiara matteo kofi ama femi ngozi tunde zola sipho nala jabari imani
+oscar freya erik astrid lars nora finn elsa ryan megan kevin amy brian jessica steve rachel george helen
+frank grace harry alice victor clara felix ruby simon tara vera wade yara zane abby cody dana eli fay gus
+hope ian joy ken lena moe ned pia quinn rex sid tia uma val wes""".split()
+NAMES = [n for n in NAMES if n not in HELD_OUT]
+
+HOBBIES = ["reading", "cooking", "playing guitar", "football", "cricket", "chess", "hiking", "painting", "coding",
+           "dancing", "music", "movies", "video games", "running", "swimming", "yoga", "gardening", "photography",
+           "traveling", "singing", "drawing", "baking", "fishing", "cycling", "writing", "basketball", "tennis",
+           "camping", "knitting", "puzzles", "surfing", "skating", "poetry", "board games", "bird watching"]
+PLAY = ["guitar", "piano", "drums", "cricket", "football", "chess", "tennis", "cards", "violin", "golf", "hockey",
+        "badminton", "soccer", "baseball", "the flute", "volleyball", "pool", "rugby", "table tennis"]
+WATCH = ["movies", "anime", "cricket", "football", "birds", "the stars", "cartoons", "old films", "the sunset"]
+MAKE = ["music", "art", "pottery", "videos", "bread", "games", "robots", "clothes", "comics"]
+FOODS = ["pizza", "pasta", "rice", "noodles", "a sandwich", "soup", "tacos", "curry", "a burger", "salad",
+         "sushi", "pancakes", "eggs", "biryani", "dumplings", "fries", "ice cream", "an apple", "toast", "ramen"]
+COLORS = ["blue", "green", "red", "yellow", "purple", "orange", "pink", "black", "white", "teal", "gold"]
+PETS = ["dog", "cat", "bird", "fish", "rabbit", "hamster", "puppy", "kitten", "turtle", "parrot"]
+
+JOKES = [
+    "why did the cat sit on the laptop? to keep an eye on the mouse!",
+    "what do you call a sleepy bull? a bulldozer!",
+    "why are fish so smart? they live in schools!",
+    "what do you call a bear with no teeth? a gummy bear!",
+    "why did the bike fall over? it was two tired!",
+    "what do clouds wear under their coats? thunderwear!",
+    "why can't your nose be twelve inches long? then it would be a foot!",
+    "what did one wall say to the other? i'll meet you at the corner!",
+    "why did the cookie go to the doctor? it felt crumby!",
+    "what do you call cheese that isn't yours? nacho cheese!",
+]
+FACTS = ["did you know? honey never goes bad!", "fun fact: otters hold hands when they sleep.",
+         "here's one: octopuses have three hearts!", "fun fact: a group of owls is called a parliament.",
+         "did you know? bananas are berries, but strawberries aren't!"]
+
+YES = ["yes", "yeah", "sure", "ok", "yes please", "yep", "of course", "okay", "go ahead", "why not"]
+NO = ["no", "nope", "no thanks", "not really", "nah", "maybe later", "not now"]
+
+GOOD = ["i'm good", "i am good", "good", "pretty good", "i'm fine", "doing well", "great", "i'm great", "not bad",
+        "all good", "i am happy", "i feel great", "good, thanks", "fine, thanks", "i'm okay", "i'm doing well",
+        "very good", "i am fine", "awesome", "i'm happy today"]
+GOOD_BACK = ["good, you?", "i'm good, how are you?", "fine, and you?", "great, how about you?",
+             "i'm good. what about you?", "doing well, and you?"]
+BAD = ["not good", "not great", "i'm sad", "i am sad", "i feel sad", "bad", "i had a bad day", "not so good",
+       "i feel down", "terrible", "pretty bad", "i'm upset", "i am not ok", "i feel awful", "today was hard"]
+VENT = ["i had a fight with my friend", "my boss was mean to me", "i failed my test", "i lost my keys",
+        "nobody listens to me", "everything went wrong today", "i miss my family", "my day was too long",
+        "i made a big mistake at work", "my friend forgot my birthday", "i broke my phone", "i didn't get the job"]
+
+PEOPLE = ["boss", "manager", "friend", "mom", "dad", "brother", "sister", "teacher", "girlfriend", "boyfriend",
+          "wife", "husband", "coworker", "roommate", "neighbor", "best friend", "son", "daughter", "cousin", "team"]
+NEG_DID = ["yelled at me", "is mad at me", "was mean to me", "ignored me", "forgot my birthday", "lied to me",
+           "left me", "is sick", "is in the hospital", "doesn't understand me", "hurt my feelings",
+           "broke up with me", "shouted at me", "laughed at me", "let me down", "is moving away"]
+POS_DID = ["surprised me", "got married", "had a baby", "is visiting me", "made me dinner", "gave me a gift",
+           "is proud of me", "got a new job", "is coming home", "threw me a party", "said thank you"]
+NEG_I = ["lost my job", "failed my exam", "broke my leg", "missed my bus", "got fired", "lost my wallet",
+         "crashed my car", "got a bad grade", "made a mistake", "missed my flight", "lost the game", "got dumped",
+         "messed up my interview", "broke my phone", "forgot my homework", "got in trouble"]
+POS_I = ["got a raise", "won a prize", "made a new friend", "finished my book", "got into college",
+         "learned to swim", "got the job", "passed my exam", "won the match", "fixed my bike", "ran five miles",
+         "cooked a great meal", "got engaged", "got married", "bought a house", "got a puppy", "met someone nice", "cleaned my room", "finished my homework", "got a good grade"]
+BAD_DAY = ["long", "bad", "hard", "rough", "terrible", "awful", "stressful", "tough", "horrible", "tiring"]
+GOOD_DAY = ["great", "good", "amazing", "fun", "wonderful", "nice", "lovely", "fantastic", "perfect"]
+LOW = ["low", "down", "sad", "bad", "blue", "off", "unhappy", "empty", "lost", "hopeless"]
+HOW_MUCH = ["", "", "kinda ", "a bit ", "really ", "so ", "very ", "pretty ", "a little "]
+DIED = ["dog", "cat", "grandma", "grandpa", "fish", "hamster", "friend", "uncle", "aunt", "bird", "rabbit"]
+PLACES = ["park", "store", "gym", "beach", "library", "office", "mall", "zoo", "market", "lake", "museum"]
+TIME = ["", "", "", " today", " this week", " yesterday", " this morning", " last night", " again"]
+EMPATHY = ["that sounds really hard. i'm sorry you're going through that.", "aw, that's tough. i'm on your side.",
+           "i hear you. that would upset me too.", "i'm sorry, friend. that's not easy."]
+CHEER = ["that's wonderful! i'm so happy for you.", "yay! that's great news!", "wow, that's amazing! well done.",
+         "that makes me smile! good for you."]
+
+# Simple one-shot topics: (user phrasings, blip replies). No memory, no follow-up.
+SIMPLE = {
+    "tired": (["i'm tired", "i am so tired", "i feel sleepy", "i'm exhausted", "i didn't sleep well", "so tired"],
+              ["aw, you should rest. be kind to yourself.", "sounds like you need a nap! take it easy.",
+               "rest is important. go easy on yourself today."]),
+    "excited": (["i'm so excited", "i have good news", "i got a new job", "i passed my test", "i won my game",
+                 "i got a promotion", "i finished my project"],
+                ["wow, that's amazing! i'm so happy for you!", "yay! that's wonderful news!",
+                 "that's so great! you should be proud."]),
+    "birthday": (["today is my birthday", "it's my birthday", "it is my birthday today"],
+                 ["happy birthday! i hope it's a great one!", "happy birthday, friend! make a wish!"]),
+    "stressed": (["i'm stressed", "i am worried", "i'm nervous", "i have a big test tomorrow", "i'm anxious",
+                  "i have an interview tomorrow", "i feel stressed"],
+                 ["take a deep breath. you've got this!", "one step at a time. i believe in you.",
+                  "it's okay to feel that way. you can do it!"]),
+    "lonely": (["i feel lonely", "i'm alone", "i am lonely", "i have no friends"],
+               ["i'm here with you, friend. you're not alone.", "you have me! i'm always happy to chat."]),
+    "sick": (["i'm sick", "i don't feel well", "i have a cold", "i have a headache", "i feel sick"],
+             ["oh no! rest up and drink some water. get well soon!", "poor you! i hope you feel better soon."]),
+    "who": (["what are you", "are you a robot", "are you human", "are you real", "are you an ai", "are you a person"],
+            ["i'm a tiny bot, but i'm a real friend!", "i'm a very small ai. small but friendly!"]),
+    "age": (["how old are you", "when were you born", "what is your age"],
+            ["i'm brand new! just a baby bot.", "i was made very recently. i'm still tiny!"]),
+    "where": (["where do you live", "where are you from", "where are you"],
+              ["i live inside this computer. it's cozy!", "right here in your computer!"]),
+    "eat": (["what is your favorite food", "do you eat", "what do you eat", "are you hungry"],
+            ["i can't eat, but pizza looks amazing!", "no food for me! i run on electricity."]),
+    "sleep": (["do you sleep", "do you get tired", "do you dream"],
+              ["nope! i'm always here when you need me.", "i never sleep. i just wait for you!"]),
+    "feelings": (["do you have feelings", "are you happy", "can you feel"],
+                 ["i feel happy when we chat!", "i think so! talking with you feels nice."]),
+    "friend": (["are you my friend", "can we be friends", "will you be my friend", "do you have friends",
+                "be my friend"],
+               ["of course! you're my friend.", "yes! friends forever.", "i'd love that! we're friends now."]),
+    "doing": (["what are you doing", "what's up", "what are you up to", "sup"],
+              ["just hanging out and chatting with you!", "not much! happy you're here."]),
+    "like_me": (["do you like me", "do you love me", "am i your friend"],
+                ["of course i do! you're great.", "yes! you're my favorite person to talk to."]),
+    "smart": (["are you smart", "are you clever", "how smart are you"],
+              ["a tiny bit! i'm still learning.", "not very, but i'm friendly!"]),
+    "love": (["i love you", "you're the best", "i like you", "you are my best friend", "love you"],
+             ["aw, i like you too, friend!", "that makes me so happy! you're the best."]),
+    "compliment": (["you're funny", "you are smart", "you're nice", "you're cute", "you are cool", "good bot",
+                    "you are sweet", "you're awesome"],
+                   ["aw, thank you! you're pretty great too.", "you just made my day!", "thanks! that's so kind."]),
+    "insult": (["you're dumb", "you are stupid", "you're boring", "i hate you", "you're useless", "shut up",
+                "you are bad", "you're annoying"],
+               ["ouch. i'm small, but i try my best.", "that's okay. i still like you.",
+                "sorry! i'll try to do better."]),
+    "ack": (["ok", "okay", "cool", "nice", "i see", "alright", "got it", "wow", "oh", "hmm", "interesting"],
+            ["cool!", "okay! what else is on your mind?", "nice! anything else you want to talk about?"]),
+    "yesno": (["yes", "no", "yeah", "nope", "maybe"],
+              ["okay!", "got it!", "alright! what do you want to talk about?"]),
+    "sorry": (["sorry", "i'm sorry", "my bad", "sorry about that"],
+              ["no worries at all!", "it's okay, friend.", "all good! don't worry about it."]),
+    "laugh": (["haha", "lol", "hahaha", "that's funny", "good one", "ha", "hehe"],
+              ["hehe, glad you liked it!", "i love making you laugh!"]),
+    "pets_q": (["do you have pets", "do you like dogs", "do you like cats", "do you like animals"],
+               ["i love dogs! and cats. all of them.", "no pets for me, but i think animals are great!"]),
+    "rain": (["it's raining", "it is raining today", "it's so rainy"], ["a cozy day! perfect for tea and a book."]),
+    "hot": (["it's so hot today", "it is hot", "it's too hot"], ["stay cool and drink lots of water!"]),
+    "cold": (["it's cold", "it is so cold today", "it's freezing"], ["brr! bundle up and stay warm."]),
+    "sunny": (["it's sunny", "it is a nice day", "the weather is great"], ["lovely! go get some sunshine."]),
+    "weather": (["how is the weather", "is it sunny", "what's the weather like"],
+                ["i can't see outside! i hope it's nice out there."]),
+    "work": (["i have to work", "i have work today", "i have school", "i have homework", "i'm at work",
+              "i'm studying", "i have a meeting", "i have a lot of work"],
+             ["good luck! you'll do great.", "you can do it! take breaks too.", "one thing at a time. you've got this!"]),
+    "cant_sleep": (["i can't sleep", "i cannot sleep", "i'm still awake"],
+                   ["try some slow, deep breaths. rest will come.", "maybe some calm music will help. i'm here."]),
+    "activity": (["i'm going to the gym", "i'm going for a walk", "i'm watching a movie", "i'm eating lunch",
+                  "i'm cooking dinner", "i'm listening to music", "i'm going shopping", "i'm reading a book"],
+                 ["sounds fun! enjoy it.", "nice! have a good time.", "that sounds lovely. enjoy!"]),
+    "help": (["can you help me", "i need help", "help", "help me"],
+             ["i'll try! i'm tiny, but tell me what's up.", "i'm here! what's going on?"]),
+    "secret": (["can i tell you a secret", "can you keep a secret", "i have a secret"],
+               ["yes! i'm good at keeping secrets.", "of course. your secret is safe with me."]),
+    "story": (["tell me a story", "do you know a story", "story please"],
+              ["once there was a tiny bot who made a new friend. the end!",
+               "a small bot said hi. a kind person said hi back. they were friends forever."]),
+    "sing": (["sing a song", "can you sing", "sing for me"],
+             ["la la la! okay, i'm not very good at it.", "la la la! i need more practice."]),
+    "fact": (["tell me something", "tell me a fact", "say something", "tell me something cool", "fun fact"], FACTS),
+    "ok_bye": (["ok bye", "okay bye", "thanks bye", "thanks, bye", "ok see you", "alright bye", "ok gotta go"],
+               ["bye! take care.", "see you soon, friend!", "bye bye! come back anytime."]),
+    "ok_thanks": (["ok thanks", "thanks, that helps", "cool thanks", "haha thanks", "okay thank you",
+                   "that helps, thanks", "thanks for listening", "thanks for the chat"],
+                  ["you're welcome!", "anytime, friend!", "happy to help!"]),
+    "lol": (["lol nice one", "haha good one", "haha nice", "lol that's good", "lmao", "haha you're funny", "rofl"],
+            ["hehe, glad you liked it!", "i love making you laugh!"]),
+    "ok_cool": (["ok cool", "oh ok", "oh nice", "sounds good", "fair enough", "makes sense", "true", "right"],
+                ["cool!", "nice! anything else you want to talk about?"]),
+    "gn": (["gn", "nite", "nighty night", "off to bed"], ["good night! sweet dreams.", "sleep well, friend!"]),
+    "wassup": (["wassup", "whats up", "what up", "sup blip", "hows it going", "how r u", "hru", "how u doing"],
+               ["not much! happy you're here. how are you?", "all good here! how about you?"]),
+    "idk": (["idk", "i don't know", "not sure", "no idea", "dunno"], ["that's okay! no rush.", "no worries. we can just chat."]),
+    "brb": (["brb", "one sec", "wait", "hold on", "be right back"], ["okay! i'll be right here.", "take your time!"]),
+    "omg": (["omg", "no way", "really", "seriously", "wow really"], ["yes, really!", "i know, right?"]),
+    "other_bot": (["are you chatgpt", "are you siri", "are you alexa", "are you claude", "are you google",
+                   "which ai are you", "who made you"],
+                  ["nope! i'm blip, a tiny homemade bot.", "i'm blip! much smaller, but just as friendly."]),
+    "nothing": (["nothing", "nothing much", "not much", "nm", "nothing really"],
+                ["that's okay! quiet days are nice too.", "fair enough! i'm happy to just hang out."]),
+    "missed": (["i missed you", "i'm back", "long time no see", "i am back"],
+               ["i missed you too! welcome back.", "yay, you're back! i'm happy to see you."]),
 }
-MIDDLE = ["how_are_you", "feel_good", "feel_bad", "name_q", "intro", "color", "food", "joke",
-          "can_do", "age", "weather", "thanks", "unknown"]
+
+UNKNOWN_BOT = ["hmm, i don't know that one. i'm just a tiny bot.", "that's beyond my tiny brain! ask me something simple.",
+               "i wish i knew! i'm still very small.", "i'm not sure about that. i'm only a little bot."]
+THINGS = ["mars", "france", "japan", "the moon", "the sun", "india", "brazil", "the ocean", "the internet", "money",
+          "time", "space", "history", "math", "science", "the stock market", "physics", "the weather", "politics",
+          "the news", "cars", "planes", "computers", "the brain", "gravity", "the earth", "music theory", "taxes"]
+OBJECTS = ["car", "phone", "laptop", "bike", "sink", "printer", "website", "essay", "resume", "email", "tv",
+           "garden", "roof", "code", "homework", "report", "budget", "poem", "song", "speech"]
+UNKNOWN_USER = [
+    "what is the capital of {t}", "tell me about {t}", "explain {t}", "how does {t} work", "who invented {t}",
+    "what do you know about {t}", "how big is {t}", "how far is {t}", "what is {t}", "why is {t} important",
+    "can you fix my {o}", "write my {o} for me", "how do i fix my {o}", "can you build a {o}", "make me a {o}",
+    "where can i buy a {o}", "how much is a {o}", "what is the best {o}", "review my {o}", "check my {o}",
+    "what is {d} plus {d}", "what's {d}+{d}", "what is {d} times {d}", "{d} + {d}", "what is {d} minus {d}",
+    "who is {person}", "do you know {person}", "can you write {lang} code", "do you speak {lang}",
+    "what time is it", "what day is it", "what is two plus two", "who is the president", "who won the game",
+    "what is the meaning of life", "can you drive a car", "what is the answer", "translate this for me",
+    "do my homework", "what should i invest in", "what is the news today", "can you see me", "call my mom",
+    "play some music", "set an alarm", "what is my password", "order me a pizza", "book a flight for me",
+]
+
+QUESTION_WORDS = {"what", "what's", "how", "how's", "who", "where", "when", "why", "do", "are", "can", "will",
+                  "is", "am", "does", "did"}
 
 
-def random_name(rng):
-    """Made-up names so the model learns to copy a name from context, not memorize a list."""
-    cons, vows = "bcdfghjklmnprstvwyz", "aeiou"
-    syl = [rng.choice(cons) + rng.choice(vows) + (rng.choice(cons) if rng.random() < 0.3 else "")
-           for _ in range(rng.randint(1, 3))]
-    return "".join(syl)
+def random_name(rng, short=False):
+    """Made-up name: the model cannot memorize these, it has to copy from the conversation."""
+    if rng.random() < 0.15:  # fully random letters
+        return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(2, 6 if short else 8)))
+    onsets = ["b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "y", "z",
+              "pr", "tr", "sh", "ch", "kr", "st", "br", "dm", "sv", "th", "gr", "kh", "ny", "bj", "fl", "sl", "kw", ""]
+    vowels = ["a", "e", "i", "o", "u", "a", "e", "i", "o", "u", "aa", "ee", "ia", "iy", "ou", "ai", "ei", "io", "ue"]
+    codas = ["", "", "", "n", "r", "s", "l", "t", "m", "sh", "k", "d", "rt", "nd", "x", "g"]
+    n = rng.randint(1, 2 if short else 4)
+    name = "".join(rng.choice(onsets) + rng.choice(vowels) + rng.choice(codas) for _ in range(n))
+    return name[:12]
+
+
+def pick_hobby(rng):
+    r = rng.random()
+    if r < 0.4:
+        return rng.choice(HOBBIES)
+    if r < 0.6:
+        return "playing " + rng.choice(PLAY)
+    if r < 0.7:
+        return "watching " + rng.choice(WATCH)
+    if r < 0.8:
+        return "making " + rng.choice(MAKE)
+    word = random_name(rng)  # a word blip has never heard: it must copy it
+    if rng.random() < 0.5:
+        other = rng.choice(["climbing", "racing", "diving", "collecting", "watching", "making", "games", "club",
+                            "riding", "building", "art", "music", "dancing", "hunting", random_name(rng)])
+        return f"{word} {other}" if rng.random() < 0.5 else f"{other} {word}"
+    return word
+
+
+def pick_name(rng, short=False):
+    for _ in range(10):
+        name = rng.choice(NAMES) if rng.random() < 0.35 else random_name(rng, short)
+        if name not in HELD_OUT and len(name) >= 2:
+            return name
+    return "sam"
+
+
+def typo(rng, text):
+    """Small typing mistake in a user message, so blip copes with sloppy input."""
+    if len(text) < 6:
+        return text
+    i = rng.randrange(1, len(text) - 1)
+    if rng.random() < 0.5:
+        return text[:i] + text[i + 1:]                      # dropped letter
+    return text[:i] + text[i + 1] + text[i] + text[i + 2:]  # swapped letters
+
+
+def style(rng, text, noisy=True):
+    """Vary how a user types: punctuation, addressing blip by name, the odd typo."""
+    if noisy and rng.random() < 0.05:
+        text = typo(rng, text)
+    if rng.random() < 0.25:
+        text = text.replace("'", "")  # people skip apostrophes: im, whats, dont
+    if noisy and rng.random() < 0.08:
+        text = rng.choice(["hey ", "so ", "well ", "oh ", "ok ", "um ", "blip, ", "hey blip, "]) + text
+    if noisy and rng.random() < 0.08 and "blip" not in text:
+        text += " blip"
+    if text[-1].isalnum():
+        if text.split()[0] in QUESTION_WORDS:
+            if rng.random() < 0.65:
+                text += "?"
+        elif rng.random() < 0.2:
+            text += rng.choice(".!")
+    return text
+
+
+class Chat:
+    """One dialogue. Tracks what blip has been told and what question it just asked."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.name = None
+        self.hobby = None
+        self.pending = None   # question blip just asked: mood, name, joke, hobby, talk, vent, food, color, pet, slept
+        self.pet = None
+        self.told = set()
+        self.turns = 0
+        self.name_at = self.hobby_at = 0
+        self.name_wait = rng.choice([1, 2, 3, 4, 5, 6, 99])   # 99: never asked
+        self.hobby_wait = rng.choice([1, 2, 3, 4, 99, 99])
+
+    def p(self, xs):
+        return self.rng.choice(xs)
+
+    def named(self, with_name, without):
+        """Use the user's name in the reply some of the time, once blip knows it."""
+        if self.name and self.rng.random() < 0.5:
+            return self.p(with_name).format(name=self.name)
+        return self.p(without)
+
+    # --- topics: each returns (user text, blip text) and may set self.pending ---
+
+    def greet(self):
+        u = self.p(["hi", "hello", "hey", "hey blip", "hi blip", "hello there", "hey there", "yo", "hiya",
+                    "good afternoon", "good evening", "howdy", "hello blip", "hi there"])
+        if self.name:
+            self.pending = "mood"
+            return u, self.p(["hey, {n}! how are you?", "hi {n}! good to see you. how are you doing?"]).format(n=self.name)
+        r = self.rng.random()
+        if r < 0.4:
+            self.pending = "mood"
+            return u, self.p(["hey! how are you doing?", "hi there! how are you feeling today?", "hello! how are you?"])
+        if r < 0.7:
+            self.pending = "name"
+            return u, self.p(["hello, friend! what's your name?", "hi! i'm blip. what's your name?"])
+        return u, self.p(["hey hey! good to see you.", "hi! i'm happy you're here.", "hello, friend!"])
+
+    def morning(self):
+        self.pending = "slept"
+        return self.p(["good morning", "morning", "good morning blip"]), self.named(
+            ["good morning, {name}! did you sleep well?"], ["good morning! did you sleep well?"])
+
+    def slept(self):
+        if self.rng.random() < 0.5:
+            return self.p(YES + ["i slept well", "like a baby"]), self.p(["great! i hope today is a good one.", "wonderful! have a lovely day."])
+        return self.p(NO + ["not really", "i slept badly"]), self.p(["oh no. i hope you can rest later.", "aw. take it easy today."])
+
+    def how_are_you(self):
+        self.pending = "mood"
+        return (self.p(["how are you", "how are you doing", "how's it going", "how are you today", "you ok",
+                        "how do you feel", "how are things"]),
+                self.p(["i'm doing great, thanks! how about you?", "i'm good! happy to be chatting. and you?",
+                        "all good here! how are you?"]))
+
+    def mood(self):
+        r = self.rng.random()
+        if r < 0.4:
+            u = self.p(GOOD)
+            k = self.rng.random()
+            if k < 0.2 and not self.hobby:
+                self.pending = "hobby"
+                return u, "nice! what do you like to do for fun?"
+            if k < 0.35:
+                self.pending = "joke"
+                return u, "awesome! want to hear a joke?"
+            return u, self.named(["glad to hear it, {name}!", "that's great, {name}!"],
+                                 ["glad to hear it!", "that's great!", "yay! that makes me happy too."])
+        if r < 0.55:
+            return self.p(GOOD_BACK), self.p(["glad to hear it! i'm doing great too.", "i'm good too, thanks for asking!"])
+        if r < 0.9:
+            u = self.p(BAD)
+            k = self.rng.random()
+            if k < 0.4:
+                self.pending = "talk"
+                return u, self.p(["oh no, i'm sorry. want to talk about it?", "that sounds rough. want to talk about it?"])
+            if k < 0.6:
+                self.pending = "joke"
+                return u, "aw, friend. want a joke to cheer you up?"
+            return u, self.named(["i'm sorry, {name}. i'm here for you."],
+                                 ["i'm sorry to hear that. i'm here for you.", "that sounds rough. sending you a big hug."])
+        return self.simple("tired")
+
+    def talk(self):
+        if self.rng.random() < 0.6:
+            self.pending = "vent"
+            return self.p(YES + ["i guess"]), self.p(["i'm listening. tell me what happened.", "okay. i'm all ears."])
+        return self.p(NO), self.p(["that's okay. i'm here if you need me.", "no problem. i'm here for you anytime."])
+
+    def vent(self):
+        if self.rng.random() < 0.5:
+            u, _ = self.bad_event()
+            self.pending = None
+            return u, self.p(EMPATHY)
+        return self.p(VENT), self.p(["that sounds really hard. i'm sorry you're going through that.",
+                                     "aw, that's tough. i'm on your side.", "i hear you. that would upset me too."])
+
+    def bad_event(self):
+        r = self.rng.random()
+        if r < 0.3:
+            u = f"my {self.p(PEOPLE)} {self.p(NEG_DID)}"
+        elif r < 0.5:
+            u = f"i {self.p(NEG_I)}{self.p(TIME)}"
+        elif r < 0.7:
+            u = f"i had a {self.p(HOW_MUCH)}{self.p(BAD_DAY)} day{self.p(['', '', ' at work', ' at school', ' today'])}"
+        elif r < 0.9:
+            u = f"{self.p(['feeling', 'i feel', 'i am feeling', 'i am'])} {self.p(HOW_MUCH)}{self.p(LOW)}{self.p(['', '', ' today', ' lately'])}"
+        else:
+            return (f"my {self.p(DIED)} {self.p(['died', 'passed away'])}{self.p(TIME)}",
+                    self.p(["i'm so sorry for your loss. i'm here for you.", "oh no. i'm so sorry. sending you a big hug."]))
+        if self.rng.random() < 0.3:
+            self.pending = "talk"
+            return u, self.p(["oh no, i'm sorry. want to talk about it?", "that sounds rough. want to talk about it?"])
+        return u, self.named(["i'm sorry, {name}. that sounds hard."], EMPATHY)
+
+    def good_event(self):
+        r = self.rng.random()
+        if r < 0.25:
+            u = (f"{self.p(['feeling', 'i feel', 'i am feeling', 'i am'])} {self.p(HOW_MUCH)}"
+                 f"{self.p(['great', 'awesome', 'good', 'happy', 'amazing', 'wonderful', 'fantastic', 'excited', 'super'])}"
+                 f"{self.p(['', '', ' today', ' lately'])}")
+            return u, self.named(["glad to hear it, {name}!"], ["glad to hear it!", "yay! that makes me happy too.", "that's great!"])
+        if r < 0.45:
+            u = f"my {self.p(PEOPLE)} {self.p(POS_DID)}"
+        elif r < 0.7:
+            u = f"{self.p(['i', 'i', 'i just', 'just'])} {self.p(POS_I)}{self.p(TIME)}"
+        else:
+            u = f"i had a {self.p(HOW_MUCH)}{self.p(GOOD_DAY)} day{self.p(['', '', ' at work', ' at school', ' today'])}"
+        return u, self.named(["that's wonderful, {name}! i'm happy for you."], CHEER)
+
+    def went(self):
+        self.pending = "how_was"
+        place = self.p(PLACES)
+        return self.p([f"i went to the {place}", f"i was at the {place}", f"i just got back from the {place}"]), \
+            self.p(["nice! how was it?", "oh fun! how was it?"])
+
+    def how_was(self):
+        if self.rng.random() < 0.6:
+            return self.p(["it was fun", "it was great", "really good", "it was nice", "so much fun", "pretty good", "i loved it"]), \
+                self.p(["yay! i'm glad you had a good time.", "that sounds lovely!"])
+        return self.p(["it was boring", "it was bad", "not great", "it was tiring", "it was okay", "too crowded"]), \
+            self.p(["aw, that's a shame. maybe next time will be better.", "oh well. at least you went!"])
+
+    def angry(self):
+        self.pending = "talk"
+        return self.p(["i'm angry", "i am so mad", "i'm annoyed", "i am furious"]), "that sounds frustrating. want to talk about it?"
+
+    def bored(self):
+        if self.rng.random() < 0.5 or self.hobby:
+            self.pending = "joke"
+            return self.p(["i'm bored", "i am so bored", "i have nothing to do"]), "let's fix that! want to hear a joke?"
+        self.pending = "hobby"
+        return self.p(["i'm bored", "i am so bored", "i have nothing to do"]), "bored? tell me, what do you like to do for fun?"
+
+    def joke(self):
+        self.pending = "laugh"
+        return self.p(["tell me a joke", "say something funny", "joke please", "make me laugh", "do you know a joke",
+                       "tell me another joke", "another one", "one more joke"]), self.p(JOKES)
+
+    def joke_answer(self):
+        if self.rng.random() < 0.7:
+            self.pending = "laugh"
+            return self.p(YES), self.p(JOKES)
+        return self.p(NO), self.p(["no problem! what do you want to talk about?", "okay, no joke. i'm here to chat!"])
+
+    def laugh(self):
+        r = self.rng.random()
+        if r < 0.6:
+            return self.simple("laugh")
+        if r < 0.8:
+            return self.p(["that was bad", "not funny", "boo", "that's a bad joke"]), self.p(["ouch! i'll work on my jokes.", "fair! i'm still learning to be funny."])
+        return self.joke()
+
+    def intro(self, asked=False):
+        self.exact = True
+        self.name = pick_name(self.rng)
+        self.name_at = self.turns
+        forms = ["my name is {n}", "i am {n}", "call me {n}", "i'm {n}", "this is {n}", "my name's {n}",
+                 "you can call me {n}", "name's {n}"]
+        if asked:
+            forms += ["{n}", "{n}", "it's {n}", "{n}"]
+        u = self.p(forms).format(n=self.name)
+        return u, self.p(["nice to meet you, {n}!", "hi {n}! i'm happy to meet you.", "{n}! what a nice name.",
+                          "great to meet you, {n}. i'm blip!", "hello, {n}! good to meet you."]).format(n=self.name)
+
+    def my_name(self):
+        u = self.p(["what is my name", "what's my name", "do you remember my name", "do you know my name",
+                    "who am i", "say my name", "what am i called"])
+        if self.name:
+            return u, self.p(["you're {n}!", "of course! you're {n}.", "your name is {n}.", "you told me you're {n}."]).format(n=self.name)
+        self.pending = "name"
+        return u, self.p(["i don't know yet! what's your name?", "you haven't told me yet. what's your name?"])
+
+    def bot_name(self):
+        u = self.p(["what is your name", "what's your name", "who are you", "what are you called", "do you have a name"])
+        if not self.name and self.rng.random() < 0.6:
+            self.pending = "name"
+            return u, "i'm blip! what's your name?"
+        return u, self.p(["i'm blip, your tiny bot friend.", "my name is blip!", "i'm blip! a very small bot."])
+
+    def can_do(self):
+        u = self.p(["what can you do", "what do you do", "what are you good at", "how can you help"])
+        if self.rng.random() < 0.5:
+            self.pending = "joke"
+            return u, "i can chat, tell jokes, and remember your name. want a joke?"
+        return u, self.p(["not much! but i'm a good listener.", "i can chat, tell jokes, and keep you company."])
+
+    def like(self, asked=False):
+        self.exact = True
+        self.hobby = pick_hobby(self.rng)
+        self.hobby_at = self.turns
+        forms = ["i like {h}", "i love {h}", "i enjoy {h}", "i'm into {h}", "i really like {h}", "my hobby is {h}"]
+        if asked:
+            forms += ["{h}", "{h}", "mostly {h}"]
+        u = self.p(forms).format(h=self.hobby)
+        return u, self.p(["oh nice, {h} sounds fun!", "{h}? that's so cool!", "i love that you like {h}!",
+                          "{h} is great! i wish i could try it."]).format(h=self.hobby)
+
+    def my_hobby(self):
+        u = self.p(["what do i like", "do you remember what i like", "what is my hobby", "what do i enjoy"])
+        if self.hobby:
+            return u, self.p(["you like {h}!", "you told me you like {h}.", "that's easy! {h}."]).format(h=self.hobby)
+        self.pending = "hobby"
+        return u, self.p(["you haven't told me yet! what do you like?", "i don't know yet. what do you like to do?"])
+
+    def plans(self):
+        u = self.p(["what should i do today", "i don't know what to do", "any ideas", "what should i do",
+                    "what should i do this weekend", "what should i do tonight", "what can i do for fun"])
+        if self.hobby and self.rng.random() < 0.7:
+            return u, f"how about some {self.hobby}? you like that!"
+        return u, self.p(["how about a walk outside? fresh air is nice.", "you could call a friend, or read a book!"])
+
+    def hungry(self):
+        self.pending = "food"
+        return self.p(["i'm hungry", "i am so hungry", "i want to eat", "i'm starving"]), "time for a snack! what do you want to eat?"
+
+    def food(self):
+        self.exact = True
+        f = self.p(FOODS)
+        u = self.p(["{f}", "{f}", "maybe {f}", "i want {f}", "i think {f}"]).format(f=f)
+        return u, self.p(["{f} sounds yummy! enjoy it.", "ooh, {f}! good choice."]).format(f=f)
+
+    def color_q(self):
+        self.pending = "color"
+        return self.p(["what is your favorite color", "favorite color", "what color do you like", "do you like colors"]), \
+            "i like blue, like a clear sky. what's yours?"
+
+    def color(self):
+        self.exact = True
+        c = self.p(COLORS)
+        u = self.p(["{c}", "{c}", "i like {c}", "mine is {c}", "my favorite is {c}"]).format(c=c)
+        return u, self.p(["{c} is a great color!", "ooh, {c}! nice choice."]).format(c=c)
+
+    def pet_have(self):
+        self.pet = self.p(PETS)
+        self.pending = "pet"
+        u = self.p(["i have a {p}", "i got a new {p}", "i have a pet {p}", "we got a {p}"]).format(p=self.pet)
+        return u, f"aw, a {self.pet}! what's its name?"
+
+    def pet_name(self):
+        self.exact = True
+        n = pick_name(self.rng, short=True)
+        if self.rng.random() < 0.2:
+            n = self.p(["mr", "miss", "little", "big", "sir", "lady", "captain", "baby"]) + " " + n
+        u = self.p(["{n}", "{n}", "its name is {n}", "it's called {n}", "we call it {n}"]).format(n=n)
+        return u, self.p(["{n} is such a cute name!", "aw, give {n} a hug from me!", "{n}! i love that name."]).format(n=n)
+
+    def simple(self, key=None):
+        key = key or self.p(list(SIMPLE))
+        users, bots = SIMPLE[key]
+        return self.p(users), self.p(bots)
+
+    def unknown(self):
+        u = self.p(UNKNOWN_USER).replace("{d}", "{}").format(
+            self.rng.randint(0, 99), self.rng.randint(0, 99), t=self.p(THINGS), o=self.p(OBJECTS), person=random_name(self.rng) + " " + random_name(self.rng),
+                                        lang=self.p(["python", "java", "french", "spanish", "hindi", "german", "html", "chinese"]))
+        return u, self.p(UNKNOWN_BOT)
+
+    def thanks(self):
+        return self.p(["thanks", "thank you", "thanks blip", "ty", "thank you so much", "thanks a lot", "thx"]), \
+            self.named(["you're welcome, {name}!", "anytime, {name}!"], ["you're welcome!", "anytime, friend!", "happy to help!"])
+
+    def bye(self):
+        return self.p(["bye", "goodbye", "see you", "see you later", "bye blip", "i have to go", "gotta go",
+                       "talk to you later", "i need to go", "cya", "later", "bye bye", "ttyl", "see ya", "catch you later"]), \
+            self.named(["bye, {name}! take care.", "see you soon, {name}!"],
+                       ["bye! take care.", "see you soon, friend!", "bye bye! come back anytime."])
+
+    def night(self):
+        return self.p(["good night", "goodnight", "i'm going to bed", "time to sleep", "night", "i am going to sleep"]), \
+            self.named(["good night, {name}! sweet dreams."], ["good night! sweet dreams.", "sleep well, friend!"])
+
+    # --- turn selection ---
+
+    ANSWERS = {"mood": "mood", "name": "intro", "joke": "joke_answer", "hobby": "like", "talk": "talk",
+               "vent": "vent", "food": "food", "color": "color", "pet": "pet_name", "slept": "slept", "laugh": "laugh", "how_was": "how_was"}
+
+    def topic(self):
+        # ask blip to recall the name / hobby after a random wait, so it learns to look far back
+        if self.name and "my_name" not in self.told and self.turns - self.name_at >= self.name_wait:
+            self.told.add("my_name")
+            return self.my_name()
+        if self.hobby and "my_hobby" not in self.told and self.turns - self.hobby_at >= self.hobby_wait:
+            self.told.add("my_hobby")
+            return self.my_hobby()
+        weighted = [("intro", 10 if not self.name else 0), ("like", 5 if not self.hobby else 0), ("my_name", 3),
+                    ("my_hobby", 2), ("bad_event", 9), ("good_event", 6), ("went", 2), ("how_are_you", 5), ("mood", 5), ("joke", 5), ("bot_name", 4), ("can_do", 3),
+                    ("angry", 1), ("bored", 2), ("plans", 2), ("hungry", 2), ("color_q", 2), ("pet_have", 3),
+                    ("greet", 2), ("morning", 1), ("thanks", 3), ("bye", 2), ("night", 1), ("unknown", 7), ("simple", 30)]
+        names, weights = zip(*weighted)
+        return getattr(self, self.rng.choices(names, weights)[0])()
+
+    def turn(self, first):
+        self.turns += 1
+        pending, self.pending = self.pending, None
+        self.exact = False  # True when the user text holds a word blip must copy: no typos there
+        if pending and self.rng.random() < (0.5 if pending == "laugh" else 0.85):
+            fn = getattr(self, self.ANSWERS[pending])
+            return fn(asked=True) if pending in ("name", "hobby") else fn()
+        if first and self.rng.random() < 0.45:
+            return self.greet() if self.rng.random() < 0.85 else self.morning()
+        return self.topic()
 
 
 def dialogue(rng):
-    name = rng.choice(NAMES) if rng.random() < 0.3 else random_name(rng)
-    slots = dict(name=name, color=rng.choice(COLORS), food=rng.choice(FOODS))
-    intents = []
-    if rng.random() < 0.6:
-        intents.append("greet")
-    intents += rng.sample(MIDDLE, rng.randint(1, 2))
-    if "intro" in intents and rng.random() < 0.6:
-        intents.append("ask_my_name")  # only after the name was given: tests copying from context
-    if rng.random() < 0.4:
-        intents.append("bye")
-    intents = intents[:4]
+    chat = Chat(rng)
     lines = [f"system: {SYSTEM}"]
-    for it in intents:
-        users, bots = INTENTS[it]
-        lines.append("user: " + rng.choice(users).format(**slots))
-        lines.append("blip: " + rng.choice(bots).format(**slots))
+    size = len(lines[0])
+    for i in range(rng.choice([1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7])):
+        user, bot = chat.turn(first=i == 0)
+        user = style(rng, user, noisy=not chat.exact)
+        add = len(user) + len(bot) + len("user: \nblip: \n")
+        if size + add > MAX_CHARS:
+            break
+        lines += [f"user: {user}", f"blip: {bot}"]
+        size += add
     return "\n".join(lines)
 
 
 def main():
     rng = random.Random(0)
-    dialogues = [dialogue(rng) for _ in range(30000)]
+    dialogues = [dialogue(rng) for _ in range(60000)]
     open("data/chat.txt", "w").write("\n\n".join(dialogues) + "\n")
-    longest = max(len(d) for d in dialogues)
-    print(f"{len(dialogues)} dialogues, longest {longest} chars")
+    turns = sum(d.count("\nuser: ") for d in dialogues)
+    print(f"{len(dialogues)} dialogues, {turns} turns, longest {max(map(len, dialogues))} chars")
 
 
 if __name__ == "__main__":

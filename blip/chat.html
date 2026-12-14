@@ -135,7 +135,7 @@ async function loadModels() {
     if (models.error) throw new Error(models.error);
   } catch (e) { $("stats").textContent = "could not load models: " + e.message; return; }
   $("model").innerHTML = models.map(m => `<option value="${m.name}">${m.name}</option>`).join("");
-  const chat = models.find(m => m.system_prompt);
+  const chat = models.filter(m => m.system_prompt).pop();  // newest chat model
   selectModel((chat || models[models.length - 1]).name);
 }
 
@@ -147,6 +147,8 @@ function selectModel(name) {
     `<span><b>${current.layers}</b> layer · <b>${current.embd}</b> dim</span>` +
     `<span>context <b>${current.context}</b> chars</span>`;
   $("stats").title = "Known characters: " + current.vocab;
+  $("temp").value = isChat() ? 0.5 : 0.8;  // chat: lower = fewer slips
+  $("tempOut").textContent = (+$("temp").value).toFixed(2);
   $("stopNlWrap").hidden = isChat();
   $("newChat").hidden = !isChat();
   reset();
