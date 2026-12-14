@@ -60,7 +60,18 @@ How: `--chat` starts each training row at a `system:` line, computes loss only o
 | off-script wording (not in training templates) | not run | 19/26 |
 | name recall after 3–5 other turns | not run | 42/48 (6 wrong) |
 
-Limits, honestly: it is a pattern matcher over the topics above, not a general assistant. Wording far from its training goes wrong about a quarter of the time (e.g. "my flight got cancelled" → "yay! that's great news!"). Memory lasts only while the turn is inside the 448-char window (about 5 turns). The system prompt never varies in training, so editing it at chat time changes nothing.
+Limits, honestly: it is a pattern matcher over the topics above, not a general assistant. Wording far from its training goes wrong about a quarter of the time (e.g. "my flight got cancelled" → "yay! that's great news!"). The model itself only sees 448 chars (about 5 turns); see "Long chats" below for how the name and hobby are kept past that. The system prompt never varies in training, so editing it at chat time changes nothing.
+
+### Long chats
+
+When a chat is longer than the 448-char window, `CharModel.chat_prompt` keeps the most recent turns that fit, plus the latest turn pair where blip confirmed your name ("nice to meet you, x!") and your hobby ("chess? that's so cool!"). The name turn is rewritten as a plain `my name is x`, and the pinned pairs go just before the last exchange, so a follow-up question and its answer stay next to each other. No retraining needed.
+
+| long chat: name + hobby told first, asked after 12–20 other turns | before | after |
+|------|------|------|
+| name recalled | 0/20 | **16/20** |
+| hobby recalled | 0/20 | **19/20** |
+
+Misses are mostly mixed-up copies such as "boredji" when "i'm bored" came up nearby. The other eval scores did not change.
 
 The older `chat` preset (v1.0, 842K) is kept; note `data/make_chat.py` now generates v1.1 data.
 
@@ -72,13 +83,45 @@ The older `chat` preset (v1.0, 842K) is kept; note `data/make_chat.py` now gener
 
 Local web page to talk to any trained checkpoint (`*.pt` in the repo root), streaming one character at a time. Mode depends on the checkpoint:
 
-- **chat** (checkpoints trained with `--chat`; the newest one is picked by default, temperature 0.5): shows the system prompt, keeps conversation history while it fits the context window (tells you when old turns drop out), "New chat" button
+- **chat** (checkpoints trained with `--chat`; the newest one is picked by default, temperature 0.5): shows the system prompt, sends the whole conversation (the server keeps what fits plus your name and hobby turns, and the page notes how many older turns were left out)
 - **completion** (others, e.g. `ckpt_1k.pt`): type the start of a sentence, the model continues it; each message independent
 
+- chat list on the left, saved in the browser (localStorage): new, switch, rename (✎, double-click, `/rename`), delete; each chat remembers its model
 - model picker + live stats (params, layers, context)
 - temperature slider, max chars, "one line" toggle (stop at end of line), Stop button
 - warns which characters it ignored (anything not in its vocab, e.g. `,`)
-- stdlib server, no extra dependencies; `--port` or `PORT` env to change port
+- stdlib server, no extra dependencies; `--port` or `PORT` env to change port; the page is re-read on each load, so edits to `blip/chat.html` show on refresh
+
+Keyboard shortcuts (⌥ is Alt on Windows/Linux; `⌘/`, `Ctrl+/` or `?` shows them all in the page):
+
+| key | action |
+|-----|--------|
+| `Enter` / `Shift+Enter` | send / new line |
+| `Esc` | stop the reply, close the command menu |
+| `↑` in an empty box | edit your last message |
+| `⌥N` | new chat |
+| `⌥↑` / `⌥↓` | previous / next chat |
+| `⌥R` or `F2` | rename chat |
+| `⌥⇧⌫` | delete chat |
+| `⌥⇧R` | retry last reply |
+| `⌥B` | show / hide chat list |
+| `⌥M` | focus model picker |
+| `⌥[` / `⌥]` | temperature down / up |
+
+Commands (type `/` in the box; `↑↓` pick, `Tab` completes, `Enter` runs):
+
+| command | does |
+|---------|------|
+| `/new [name]` | start a new chat |
+| `/rename <name>` | rename this chat |
+| `/delete` | delete this chat (asks first) |
+| `/clear` | remove all messages in this chat |
+| `/retry` | redo blip's last reply |
+| `/temp <0.1-1.5>` | set temperature |
+| `/max <chars>` | set max reply length |
+| `/model <name>` | switch model, e.g. `/model 1k` (opens a new chat) |
+| `/export` | download this chat as a .txt file |
+| `/help` | shortcuts and commands |
 
 `train.py` flags: `--preset`, `--data`, `--steps`, `--minutes`, `--batch`, `--lr`, `--out`, `--device`, `--chat`.
 `sample.py` flags: `--ckpt`, `--prompt`, `--tokens`, `--temperature`.
@@ -101,7 +144,7 @@ Learns vocabulary, word order and punctuation; still misspells words.
 | `chat.py`, `blip/chat.html` | local chat web UI with streaming |
 | `data/make_tiny.py` | builds `data/tiny.txt`: 6,000 simple synthetic sentences |
 | `data/make_chat.py` | builds `data/chat.txt`: 60,000 synthetic friend-style dialogues with the fixed system prompt (gitignored, regenerate) |
-| `eval_chat.py` | scores a chat checkpoint: unseen names, spelling, probes, off-script wording, memory |
+| `eval_chat.py` | scores a chat checkpoint: unseen names, spelling, probes, off-script wording, memory, long chats |
 
 ## Scale
 

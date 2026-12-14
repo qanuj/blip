@@ -12,7 +12,7 @@ from pathlib import Path
 from blip.model import CharModel
 
 ROOT = Path(__file__).parent
-PAGE = (ROOT / "blip" / "chat.html").read_bytes()
+PAGE_PATH = ROOT / "blip" / "chat.html"  # read on each request, so page edits show on reload
 _models: dict[tuple, CharModel] = {}
 _lock = threading.Lock()
 
@@ -59,6 +59,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/":
+            PAGE = PAGE_PATH.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(PAGE)))

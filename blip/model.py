@@ -1,4 +1,5 @@
 """Tiny GPT-style decoder-only transformer. Same code scales from 1K to 1B+ params."""
+import re
 from dataclasses import dataclass
 
 import torch
@@ -123,23 +124,78 @@ class CharModel:
         for i in self.model.stream(self.encode(prompt), max_new_tokens, temperature, top_k):
             yield self.chars[i]
 
+    # Bot replies that confirm a fact the user shared. The pair (user turn + this reply)
+    # is pinned in the prompt so the fact survives long chats. Latest of each kind wins.
+    FACTS = {
+        "name": re.compile(r"(nice|happy|great|good) to meet you|what a nice name"),
+        "hobby": re.compile(r"sounds fun!$|\? that's so cool!|i love that you like|is great! i wish i could try"),
+    }
+
+    # Pull the name back out of blip's greeting, so the pinned user turn can be rewritten
+    # as a plain "my name is x" (a bare "i'm x" is easy to mix up with "i'm bored").
+    NAME_IN_ACK = [re.compile(p) for p in (
+        r"to meet you, ([a-z' ]{1,30}?)[!.]", r"^(?:hi|hello,?) ([a-z' ]{1,30}?)! (?:i'm happy|good to)",
+        r"^([a-z' ]{1,30}?)! what a nice name")]
+
+    PIN_AT = "late"  # "late": pinned facts sit just before the last exchange; "start": at the top
+    REWRITE = True
+
     def chat_prompt(self, messages):
         """messages: [{"role": "user"|"blip", "content": str}, ...] ending with a user turn.
-        Returns (prompt, dropped) — oldest turns are dropped to fit the context window."""
+        Returns (prompt, dropped). When the chat is longer than the context window, the
+        latest turns that told blip a fact (name, hobby) are kept and the rest of the
+        space goes to the most recent turns; other old turns are dropped."""
         head = f"system: {self.system_prompt}\n"
         turns = [f"{m['role']}: {self.clean(m['content'].replace(chr(10), ' ')).strip()}\n" for m in messages]
         tail = "blip: "
         budget = self.model.config.block_size - len(head) - len(tail)
-        dropped = 0
-        while len(turns) > 1 and sum(map(len, turns)) > budget:
-            turns.pop(0)
-            dropped += 1
-        if len(turns) > 1 and turns[0].startswith("blip:"):  # history should open with a user turn
-            turns.pop(0)
-            dropped += 1
-        if sum(map(len, turns)) > budget:  # single very long message: keep its end
-            turns = ["user: " + turns[0][-(budget - len("user: ")):]]
-        return head + "".join(turns) + tail, dropped
+        if sum(map(len, turns)) <= budget:
+            return head + "".join(turns) + tail, 0
+
+        last = len(turns) - 1
+        pins = []  # [(i_user, i_blip)], most important first
+        for rx in self.FACTS.values():
+            for i in range(last - 1, 0, -1):
+                if (messages[i]["role"] == "blip" and messages[i - 1]["role"] == "user"
+                        and rx.search(turns[i].strip())):
+                    pins.append((i - 1, i))
+                    if rx is self.FACTS["name"] and self.REWRITE:
+                        ack = turns[i][len("blip: "):].strip()
+                        for nx in self.NAME_IN_ACK:
+                            found = nx.search(ack)
+                            if found:
+                                turns[i - 1] = f"user: my name is {found.group(1).strip()}\n"
+                                break
+                    break
+        keep = {last}
+        used = len(turns[last])
+        for pair in pins:  # pin while there is room for the pair plus some recent talk
+            size = sum(len(turns[i]) for i in pair if i not in keep)
+            if used + size <= budget * 0.6:
+                keep.update(pair)
+                used += size
+        pinned = sorted(keep - {last})
+        recent = [last]
+        for i in range(last - 1, -1, -1):  # fill the rest with the newest turns
+            if i in keep:
+                break  # reached the pinned turns: the recent run joins them
+            if used + len(turns[i]) > budget:
+                break
+            recent.insert(0, i)
+            used += len(turns[i])
+        while len(recent) > 1 and turns[recent[0]].startswith("blip:"):  # a run opens with a user turn
+            recent.pop(0)
+        if recent[0] - 1 in keep:  # recent run touches the pins: plain chronological order
+            kept = pinned + recent
+        elif self.PIN_AT == "late" and len(recent) >= 3:
+            kept = recent[:-3] + pinned + recent[-3:]  # facts right before the last exchange
+        else:
+            kept = pinned + recent
+        out = [turns[i] for i in kept]
+        if sum(map(len, out)) > budget:  # single very long message: keep its end
+            out = ["user: " + turns[last][-(budget - len("user: ")):]]
+            kept = [last]
+        return head + "".join(out) + tail, len(turns) - len(kept)
 
     def reply(self, messages, max_new_tokens=200, temperature=0.8, top_k=None):
         """Yield the bot's reply one char at a time; stops at end of line."""

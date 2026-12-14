@@ -177,6 +177,26 @@ def main():
                 wrong += 1
     print(f"memory    {right} recalled, {forgot} honestly forgot (out of context), {wrong} wrong  (of {right + forgot + wrong})")
 
+    # 6. long chat: name and hobby told at the start, then 12-20 turns of other talk (far past the
+    #    context window), then both asked. Needs the pinned fact turns in chat_prompt.
+    talk = ["how are you?", "good", "tell me a joke", "lol", "i had a long day", "my boss yelled at me",
+            "thanks, that helps", "tell me a fact", "cool", "i'm hungry", "pizza", "are you a robot?",
+            "i'm bored", "what should i do?", "i went to the park", "it was fun", "you're funny", "tell me a joke",
+            "haha", "thanks"]
+    rng = random.Random(1)
+    names = hob = 0
+    n = 20
+    for i, name in enumerate(mc.HELD_OUT[:n]):
+        hobby = mc.pick_hobby(rng)
+        h = []
+        say(h, f"hi, i'm {name}")
+        say(h, f"i love {hobby}")
+        for u in talk[: 12 + i % 9]:
+            say(h, u)
+        names += name in words(say(h, "what's my name?"))
+        hob += hobby in say(h, "what do i like?")
+    print(f"long chat name {names}/{n}, hobby {hob}/{n} recalled after 12-20 turns")
+
 
 if __name__ == "__main__":
     main()
