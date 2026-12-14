@@ -17,6 +17,66 @@ Python 3.12 + `torch==2.12.1` (pinned to the build already in the local uv cache
 .venv/bin/python sample.py --ckpt ckpt_1k.pt --prompt "the cat "     # generate text
 ```
 
+## Chat model v1.2 (simple math + web search)
+
+```bash
+.venv/bin/python data/make_chat.py                # 60,000 dialogues: chat + math + search
+.venv/bin/python train.py --preset chat-v1.2 --chat --data data/chat.txt --minutes 9.5 --batch 48 --lr 3e-3 --out ckpt_chat_v1.2.pt
+.venv/bin/python eval_chat.py                     # defaults to ckpt_chat_v1.2.pt
+```
+
+Same 4-layer, 136-dim network as v1.1 (957,848 params, vocab grows to 49 characters with `- = * /`), trained from scratch in under 10 minutes.
+
+**Math.** The model works sums out one column at a time, because a tiny model can follow small steps better than it can jump to an answer:
+
+```
+user: what's 38 + 47?
+blip: ones 8 + 7 = 15, carry 1. tens 3 + 4 + 1 = 8. so 38 + 47 = 85.
+user: 52 - 17
+blip: ones 2 - 7 needs a borrow, 12 - 7 = 5. tens 5 - 1 - 1 = 3. so 52 - 17 = 35.
+user: 9 x 7
+blip: 9 x 7 = 63.
+```
+
+It covers single digits, times tables to 12 x 12, exact division within them, and addition and subtraction up to 99. Bigger numbers get "that's too big for my tiny brain!". Some two-digit pairs are left out of training on purpose (`held_out_pair`), so the eval tests sums it has never seen.
+
+**Search.** For factual questions the model writes a `search:` line instead of an answer. The server looks it up and adds a `result:` line, and the model answers from it:
+
+```
+user: who was albert einstein?
+blip: search: albert einstein
+result: albert einstein was a german-born theoretical physicist best known for developing the theory of relativity.
+blip: here's what i found: albert einstein was a german-born theoretical physicist ...
+```
+
+- `blip/search.py` fetches the top results and keeps the one passage that best answers the query (up to 130 chars, cleaned to the model's characters). Ranking rewards query words that appear side by side ("capital of india"), skips disambiguation pages, expands short forms (usa → united states), and for "x of y" questions also looks up y. Long sentences are cut down to their subject plus the best-matching clauses.
+- Providers, first one configured wins: **Brave Search API** (`BRAVE_API_KEY`), Google Programmable Search (`GOOGLE_API_KEY` + `GOOGLE_CSE_ID`), else Wikipedia (no key). Wikipedia is also the fallback when the main provider finds nothing. Put keys in a git-ignored `.env` (see `.env.example`); `chat.py` loads it at start and prints which provider it uses. Wikimedia asks clients to identify themselves: set `BLIP_SEARCH_UA` to a user agent with your contact or site.
+- Once blip starts repeating the result (its first 12 letters, punctuation ignored), the server finishes the quote word for word. A model this small skips or repeats words when it retypes a long real sentence; this keeps the answer faithful to the source. The query is also limited to words you typed, and older search/result lines are dropped from the prompt, so text from an earlier lookup can't leak into a new one.
+- Training uses made-up people, places and things, so the model learns to copy the result rather than remember facts. It also learns to say "i couldn't find anything" when a search comes back empty, and that search is off when it is turned off.
+- In the chat page the search and its source link show above the answer. Toggle with the "web search" checkbox, `/search on|off` or `⌥S`. Your query goes to Wikipedia (or Google) only when blip decides to search.
+
+### Results (`eval_chat.py`, temperature 0.5; 5,871 steps in 9 min 26 s)
+
+| test | v1.1 | v1.2 |
+|------|------|------|
+| single-digit + and − | – | 40/40 |
+| times tables | – | 39/40 (said 5 x 7 = 32 once) |
+| two-digit + on pairs never seen in training | – | 40/40 |
+| two-digit − on pairs never seen in training | – | 39/40 |
+| asks to search for a factual question | – | 40/40 |
+| repeats a made-up search result exactly | – | 39/40 |
+| chit-chat that wrongly triggers a search | – | 0/12 |
+| copies 30 unseen names | 60/60 | 60/60 |
+| misspelled words in ~380 replies | 1 | 4 |
+| fixed probes | 21/21 | 21/21 |
+| off-script wording | 19/26 | 20/26 |
+| name recall after 3–5 turns | 42/48 | 37/48 |
+| long chat: name / hobby after 12–20 turns | 16/20, 19/20 | 19/20, 18/20 |
+
+On real questions through Wikipedia, "capital of maharashtra / india / usa / japan", "who was albert einstein?", "what is a black hole?" and "who wrote hamlet?" now come back as the right sentence, quoted exactly. Without quote completion, the model alone garbled about a third of real answers. Still weak: ambiguous words ("python" finds monty python), questions Wikipedia doesn't cover (small companies, people without an article: that's what Brave is for), and wording it never trained on ("who invented the telephone?").
+
+Limits, honestly: it repeats what it finds; it doesn't check whether the result answers the question. Sums above 99 get a polite refusal. Short-term name recall dropped a bit from v1.1, since math and search now share the same small network.
+
 ## Chat model v1.1 (system prompt + friend-style conversations)
 
 ```bash
@@ -73,7 +133,7 @@ When a chat is longer than the 448-char window, `CharModel.chat_prompt` keeps th
 
 Misses are mostly mixed-up copies such as "boredji" when "i'm bored" came up nearby. The other eval scores did not change.
 
-The older `chat` preset (v1.0, 842K) is kept; note `data/make_chat.py` now generates v1.1 data.
+The older `chat` preset (v1.0, 842K) is kept. `data/make_chat.py` now generates v1.2 data (with math and search).
 
 ## Chat
 
@@ -106,6 +166,7 @@ Keyboard shortcuts (⌥ is Alt on Windows/Linux; `⌘/`, `Ctrl+/` or `?` shows t
 | `⌥⇧R` | retry last reply |
 | `⌥B` | show / hide chat list |
 | `⌥M` | focus model picker |
+| `⌥S` | web search on / off (v1.2) |
 | `⌥[` / `⌥]` | temperature down / up |
 
 Commands (type `/` in the box; `↑↓` pick, `Tab` completes, `Enter` runs):
@@ -120,6 +181,7 @@ Commands (type `/` in the box; `↑↓` pick, `Tab` completes, `Enter` runs):
 | `/temp <0.1-1.5>` | set temperature |
 | `/max <chars>` | set max reply length |
 | `/model <name>` | switch model, e.g. `/model 1k` (opens a new chat) |
+| `/search [on\|off]` | turn web search on or off (v1.2) |
 | `/export` | download this chat as a .txt file |
 | `/help` | shortcuts and commands |
 
@@ -144,7 +206,8 @@ Learns vocabulary, word order and punctuation; still misspells words.
 | `chat.py`, `blip/chat.html` | local chat web UI with streaming |
 | `data/make_tiny.py` | builds `data/tiny.txt`: 6,000 simple synthetic sentences |
 | `data/make_chat.py` | builds `data/chat.txt`: 60,000 synthetic friend-style dialogues with the fixed system prompt (gitignored, regenerate) |
-| `eval_chat.py` | scores a chat checkpoint: unseen names, spelling, probes, off-script wording, memory, long chats |
+| `eval_chat.py` | scores a chat checkpoint: unseen names, spelling, probes, off-script wording, memory, long chats, math, search |
+| `blip/search.py` | web search for the chat server: Wikipedia by default, Google with a key; returns one best-matching sentence |
 
 ## Scale
 
@@ -155,6 +218,7 @@ Presets in `blip/model.py`. Each ~1000x the last:
 | 1k     | 1      | 2     | 8    | 16   | 896         | trained |
 | chat   | 4      | 4     | 128  | 384  | 842K        | trained (conversations v1.0) |
 | chat-v1.1 | 4   | 4     | 136  | 448  | 957K        | trained (conversations v1.1, <10 min) |
+| chat-v1.2 | 4   | 4     | 136  | 448  | 958K        | trained (v1.1 + math + web search, <10 min) |
 | 1m     | 4      | 4     | 144  | 128  | ~1.0M (est) | not run yet; Mac GPU (MPS) |
 | 1b     | 24     | 16    | 1856 | 1024 | ~1.0B (est) | not run yet; needs a real GPU |
 

@@ -38,7 +38,7 @@ def known_words(path="data/chat.txt", min_count=30):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", default="ckpt_chat_v1.1.pt")
+    p.add_argument("--ckpt", default="ckpt_chat_v1.2.pt")
     p.add_argument("--temperature", type=float, default=0.5)
     p.add_argument("--top-k", type=int, default=0)
     p.add_argument("--show", type=int, default=6, help="how many failures to print per test")
@@ -99,7 +99,7 @@ def main():
         ([], "hi", ["hey", "hi", "hello"]),
         ([], "what's my name?", ["don't know", "haven't told"]),
         ([], "what do i like?", ["haven't told", "don't know"]),
-        ([], "what is the capital of france?", ["tiny", "small", "little"]),
+        ([], "what is the capital of france?", ["tiny", "small", "little", "search: "]),  # v1.2 looks it up
         ([], "can you fix my car?", ["tiny", "small", "little"]),
         ([], "who are you?", ["blip"]),
         ([], "tell me a joke", jokes),
@@ -132,18 +132,19 @@ def main():
     sad = ["sorry", "tough", "hard", "hear you", "rough", "oh no", "aw"]
     glad = ["glad", "great", "yay", "wonderful", "amazing", "happy", "smile"]
     dunno = ["tiny", "small", "little"]
+    fact = dunno + ["search: "]  # factual: v1.2 should look it up
     off = [
         ("my landlord is being awful", sad), ("i think i bombed my exam", sad), ("my cat is really sick", sad),
         ("work was exhausting today", sad + ["rest", "nap", "easy"]), ("i'm super happy today", glad),
         ("just got engaged!", glad), ("i am feeling awesome", glad), ("hey there buddy", ["hi", "hey", "hello"]),
         ("ttyl", ["bye", "see you", "take care"]), ("thank u", ["welcome", "anytime", "happy to help"]),
         ("whats ur name", ["blip"]), ("can u tell me a joke", jokes), ("night night", ["night", "sleep"]),
-        ("what's the population of china", dunno), ("how do airplanes fly", dunno),
+        ("what's the population of china", fact), ("how do airplanes fly", fact),
         ("can you do my taxes", dunno), ("i enjoy rock climbing", ["rock climbing"]),
         ("people call me zed", ["zed"]),
         # added after the items above were used to improve the data: still unseen wording
         ("my flight got cancelled", sad), ("i aced my interview", glad), ("my sister is getting married", glad),
-        ("who built the pyramids", dunno), ("good day blip", ["hi", "hey", "hello"]), ("i'm into stargazing", ["stargazing"]),
+        ("who built the pyramids", fact), ("good day blip", ["hi", "hey", "hello"]), ("i'm into stargazing", ["stargazing"]),
         ("so sleepy right now", ["rest", "nap", "easy", "sleep"]), ("you rock", ["thank", "made my day", "like you"]),
     ]
     ok, fails = 0, []
@@ -196,6 +197,72 @@ def main():
         names += name in words(say(h, "what's my name?"))
         hob += hobby in say(h, "what do i like?")
     print(f"long chat name {names}/{n}, hobby {hob}/{n} recalled after 12-20 turns")
+
+    if "=" not in m.stoi:
+        return  # older checkpoints were not trained for math or search
+
+    # 7. math. Two-digit pairs come from held_out_pair(): never in the training data.
+    rng = random.Random(7)
+    ask = lambda q: "".join(m.reply([{"role": "user", "content": q}], 200, a.temperature, a.top_k or None))
+    groups = {"single-digit + and -": [], "times tables": [], "2-digit + (unseen)": [], "2-digit - (unseen)": []}
+    for _ in range(40):
+        x, y = rng.randint(0, 9), rng.randint(0, 9)
+        if rng.random() < 0.5:
+            groups["single-digit + and -"].append((f"what is {x} + {y}", f"= {x + y}."))
+        else:
+            groups["single-digit + and -"].append((f"what is {max(x, y)} - {min(x, y)}", f"= {max(x, y) - min(x, y)}."))
+        x, y = rng.randint(2, 12), rng.randint(2, 12)
+        groups["times tables"].append((f"what is {x} times {y}", f"= {x * y}."))
+    pairs = [(x, y) for x in range(10, 100) for y in range(10, 100) if mc.held_out_pair(x, y)]
+    for x, y in rng.sample(pairs, 40):
+        groups["2-digit + (unseen)"].append((f"what is {x} + {y}", f"so {x} + {y} = {x + y}."))
+    subs = [(x, y) for x, y in pairs if x > y]
+    for x, y in rng.sample(subs, min(40, len(subs))):
+        groups["2-digit - (unseen)"].append((f"what is {x} - {y}", f"so {x} - {y} = {x - y}."))
+    for g, cases in groups.items():
+        ok, fails = 0, []
+        for q, want in cases:
+            r = ask(q)
+            if r.endswith(want):
+                ok += 1
+            else:
+                fails.append(f"{q} -> {r}")
+        print(f"math      {g}: {ok}/{len(cases)}")
+        for f in fails[:a.show]:
+            print("   x", f)
+
+    # 8. search. Made-up people and places: blip has to copy them, not remember them.
+    rng = random.Random(8)
+    trig = copy = 0
+    fails = []
+    n = 40
+    for _ in range(n):
+        u, query, result = mc.search_case(rng)
+        r = ask(u)
+        key = query.split()[-1]
+        if r.startswith("search: ") and key in r:
+            trig += 1
+        else:
+            fails.append(f"{u} -> {r}")
+        h = [{"role": "user", "content": u}, {"role": "blip", "content": f"search: {query}"}, {"role": "result", "content": result}]
+        r2 = "".join(m.reply(h, 200, a.temperature, a.top_k or None))
+        if result in r2:
+            copy += 1
+        else:
+            fails.append(f"[{result}] -> {r2}")
+    print(f"search    asks to search {trig}/{n}, repeats the result exactly {copy}/{n}")
+    for f in fails[:a.show]:
+        print("   x", f)
+    # chit-chat should not trigger a search; "search is off" should be said plainly
+    chit = ["hi", "how are you?", "i'm sad", "tell me a joke", "i had a long day", "thanks", "i love painting",
+            "what's your name?", "bye", "you're funny", "i'm bored", "good morning"]
+    false = [c for c in chit if ask(c).startswith("search:")]
+    off = 0
+    for _ in range(10):
+        u, query, _ = mc.search_case(rng)
+        h = [{"role": "user", "content": u}, {"role": "blip", "content": f"search: {query}"}, {"role": "result", "content": "search is off."}]
+        off += "off" in "".join(m.reply(h, 200, a.temperature, a.top_k or None))
+    print(f"search    chit-chat that wrongly searched {len(false)}/{len(chit)} {false}, says search is off {off}/10")
 
 
 if __name__ == "__main__":

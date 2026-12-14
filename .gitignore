@@ -4,3 +4,4 @@ __pycache__/
 data/chat.txt
 *.log
 .DS_Store
+.env

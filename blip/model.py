@@ -22,6 +22,7 @@ class Config:
 PRESETS = {
     "1k":  dict(block_size=16,  n_layer=1,  n_head=2,  n_embd=8,    mlp_ratio=2),
     "chat": dict(block_size=384, n_layer=4, n_head=4, n_embd=128,  mlp_ratio=4),  # ~0.85M, conversations
+    "chat-v1.2": dict(block_size=448, n_layer=4, n_head=4, n_embd=136, mlp_ratio=4),  # v1.1 + math + search
     "chat-v1.1": dict(block_size=448, n_layer=4, n_head=4, n_embd=136, mlp_ratio=4),  # ~0.95M, friend-style chat
     "1m":  dict(block_size=128, n_layer=4,  n_head=4,  n_embd=144,  mlp_ratio=4),
     "1b":  dict(block_size=1024, n_layer=24, n_head=16, n_embd=1856, mlp_ratio=4),
@@ -137,6 +138,8 @@ class CharModel:
         r"to meet you, ([a-z' ]{1,30}?)[!.]", r"^(?:hi|hello,?) ([a-z' ]{1,30}?)! (?:i'm happy|good to)",
         r"^([a-z' ]{1,30}?)! what a nice name")]
 
+    EXACT_QUOTE = True  # once blip starts repeating a search result, the server completes it verbatim
+    NO_QUOTE = ("nothing found.", "search is off.")
     PIN_AT = "late"  # "late": pinned facts sit just before the last exchange; "start": at the top
     REWRITE = True
 
@@ -145,6 +148,10 @@ class CharModel:
         Returns (prompt, dropped). When the chat is longer than the context window, the
         latest turns that told blip a fact (name, hobby) are kept and the rest of the
         space goes to the most recent turns; other old turns are dropped."""
+        last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+        messages = [m for i, m in enumerate(messages)  # older lookups: drop the search and result lines,
+                    if i >= last_user or not (m["role"] == "result"  # keep blip's answer
+                                              or (m["role"] == "blip" and m["content"].startswith("search: ")))]
         head = f"system: {self.system_prompt}\n"
         turns = [f"{m['role']}: {self.clean(m['content'].replace(chr(10), ' ')).strip()}\n" for m in messages]
         tail = "blip: "
@@ -183,7 +190,7 @@ class CharModel:
                 break
             recent.insert(0, i)
             used += len(turns[i])
-        while len(recent) > 1 and turns[recent[0]].startswith("blip:"):  # a run opens with a user turn
+        while len(recent) > 1 and not turns[recent[0]].startswith("user:"):  # a run opens with a user turn
             recent.pop(0)
         if recent[0] - 1 in keep:  # recent run touches the pins: plain chronological order
             kept = pinned + recent
@@ -196,6 +203,79 @@ class CharModel:
             out = ["user: " + turns[last][-(budget - len("user: ")):]]
             kept = [last]
         return head + "".join(out) + tail, len(turns) - len(kept)
+
+    def chat(self, messages, max_new_tokens=200, temperature=0.8, top_k=None, search=None):
+        """Yield events for one bot turn: ("text", chars), and when the model asks to look
+        something up, ("search", query) then ("result", text, url) before its answer.
+        search: function(query) -> {"text", "url"} or None; None here means search is off."""
+        line, held = "", True
+        for ch in self.stream(self.chat_prompt(messages)[0], max_new_tokens, temperature, top_k):
+            if ch == "\n":
+                break
+            line += ch
+            if held and len(line) > 80:  # a query should be short: a long one is the model looping
+                break
+            if held and not ("search: ".startswith(line) or line.startswith("search: ")):
+                held = False
+                yield ("text", line)  # an ordinary reply: release what was held back
+            elif not held:
+                yield ("text", ch)
+        if not held:
+            return
+        if not line.startswith("search: ") or not line[8:].strip():
+            if line:
+                yield ("text", line)
+            return
+        asked = self.clean(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
+        typed = set(re.findall(r"[a-z0-9'.]+", asked))
+        query = []
+        for w in line[8:].split()[:10]:
+            if w in query:  # repeated word: the model started looping
+                break
+            if w in typed:  # only words the user typed: nothing leaks in from earlier turns
+                query.append(w)
+        query = " ".join(query) or re.sub(r"^(what|who|where|when|how)('s| is| are| was)?\s+|[?!.]+$", "", asked).strip()
+        yield ("search", query)
+        url = ""
+        if search is None:
+            text = "search is off."
+        else:
+            try:
+                found = search(query)
+            except Exception:
+                found = None
+            text, url = (found["text"], found.get("url", "")) if found else ("nothing found.", "")
+        yield ("result", text, url)
+        follow = messages + [{"role": "blip", "content": line}, {"role": "result", "content": text}]
+        limit = min(max_new_tokens, len(text) + 40)  # the answer repeats the result: stop runaway loops
+        said = ""
+        for ch in self.stream(self.chat_prompt(follow)[0], limit, temperature, top_k):
+            if ch == "\n":
+                return
+            said += ch
+            yield ("text", ch)
+            if self.EXACT_QUOTE and text not in self.NO_QUOTE:
+                rest = self.quote_rest(said, text)
+                if rest is not None:
+                    # blip has started quoting the result: finish the quote exactly. A model this small
+                    # tends to skip or repeat words when it retypes a long real sentence.
+                    yield ("text", rest)
+                    return
+            if said.endswith(text):
+                return  # the whole result has been repeated: anything after it is a loop
+
+    @staticmethod
+    def quote_rest(said, text, lead=12):
+        """If `said` ends with the first `lead` letters of `text` (punctuation ignored), return the
+        part of `text` still to come; otherwise None."""
+        norm = lambda x: re.sub(r"[^a-z0-9]", "", x)
+        head = norm(text)[:lead]
+        if len(head) < lead or not norm(said).endswith(head):
+            return None
+        j = 0  # smallest prefix of text that holds `lead` letters
+        while len(norm(text[:j])) < lead:
+            j += 1
+        return text[j:]
 
     def reply(self, messages, max_new_tokens=200, temperature=0.8, top_k=None):
         """Yield the bot's reply one char at a time; stops at end of line."""
