@@ -20,6 +20,7 @@ class Config:
 # Presets. Each step ~1000x more params than the last.
 PRESETS = {
     "1k":  dict(block_size=16,  n_layer=1,  n_head=2,  n_embd=8,    mlp_ratio=2),
+    "chat": dict(block_size=384, n_layer=4, n_head=4, n_embd=128,  mlp_ratio=4),  # ~0.85M, conversations
     "1m":  dict(block_size=128, n_layer=4,  n_head=4,  n_embd=144,  mlp_ratio=4),
     "1b":  dict(block_size=1024, n_layer=24, n_head=16, n_embd=1856, mlp_ratio=4),
 }
@@ -105,11 +106,41 @@ class CharModel:
         self.model.eval()
         self.chars = ck["chars"]
         self.stoi = {c: i for i, c in enumerate(self.chars)}
+        self.system_prompt = ck.get("system_prompt")  # set for chat-trained checkpoints
+
+    def clean(self, text):
+        return "".join(c for c in text.lower() if c in self.stoi)
 
     def encode(self, text):
-        ids = [self.stoi[c] for c in text.lower() if c in self.stoi]
+        ids = [self.stoi[c] for c in self.clean(text)]
         return torch.tensor([ids or [0]])
 
     def stream(self, prompt, max_new_tokens=200, temperature=0.8):
         for i in self.model.stream(self.encode(prompt), max_new_tokens, temperature):
             yield self.chars[i]
+
+    def chat_prompt(self, messages):
+        """messages: [{"role": "user"|"blip", "content": str}, ...] ending with a user turn.
+        Returns (prompt, dropped) — oldest turns are dropped to fit the context window."""
+        head = f"system: {self.system_prompt}\n"
+        turns = [f"{m['role']}: {self.clean(m['content'].replace(chr(10), ' ')).strip()}\n" for m in messages]
+        tail = "blip: "
+        budget = self.model.config.block_size - len(head) - len(tail)
+        dropped = 0
+        while len(turns) > 1 and sum(map(len, turns)) > budget:
+            turns.pop(0)
+            dropped += 1
+        if len(turns) > 1 and turns[0].startswith("blip:"):  # history should open with a user turn
+            turns.pop(0)
+            dropped += 1
+        if sum(map(len, turns)) > budget:  # single very long message: keep its end
+            turns = ["user: " + turns[0][-(budget - len("user: ")):]]
+        return head + "".join(turns) + tail, dropped
+
+    def reply(self, messages, max_new_tokens=200, temperature=0.8):
+        """Yield the bot's reply one char at a time; stops at end of line."""
+        prompt, _ = self.chat_prompt(messages)
+        for ch in self.stream(prompt, max_new_tokens, temperature):
+            if ch == "\n":
+                return
+            yield ch

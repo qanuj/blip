@@ -13,7 +13,7 @@ from blip.model import CharModel
 
 ROOT = Path(__file__).parent
 PAGE = (ROOT / "blip" / "chat.html").read_bytes()
-_models: dict[str, CharModel] = {}
+_models: dict[tuple, CharModel] = {}
 _lock = threading.Lock()
 
 
@@ -24,10 +24,11 @@ def checkpoints():
 def get_model(name):
     if name not in checkpoints():  # only files we listed: no path tricks
         raise ValueError(f"unknown checkpoint: {name}")
+    key = (name, (ROOT / name).stat().st_mtime)
     with _lock:
-        if name not in _models:
-            _models[name] = CharModel(ROOT / name)
-        return _models[name]
+        if key not in _models:
+            _models[key] = CharModel(ROOT / name)
+        return _models[key]
 
 
 def info(name):
@@ -40,6 +41,7 @@ def info(name):
         "context": c.block_size,
         "layers": c.n_layer,
         "embd": c.n_embd,
+        "system_prompt": m.system_prompt,
     }
 
 
@@ -71,15 +73,26 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found"}, 404)
 
     def do_POST(self):
-        if self.path != "/api/generate":
+        if self.path not in ("/api/generate", "/api/chat"):
             return self._json({"error": "not found"}, 404)
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             m = get_model(req["ckpt"])
-            prompt = str(req.get("prompt", ""))
             tokens = max(1, min(int(req.get("tokens", 200)), 2000))
             temp = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))
-            stop_newline = bool(req.get("stop_newline", True))
+            headers = {}
+            if self.path == "/api/chat":
+                if not m.system_prompt:
+                    raise ValueError("this checkpoint was not trained for chat (no system prompt)")
+                msgs = [{"role": "blip" if x["role"] == "blip" else "user", "content": str(x["content"])}
+                        for x in req["messages"]][-40:]
+                if not msgs or msgs[-1]["role"] != "user":
+                    raise ValueError("last message must be from the user")
+                headers["X-Dropped-Turns"] = str(m.chat_prompt(msgs)[1])
+                chars = m.reply(msgs, tokens, temp)
+            else:
+                chars = completion(m, str(req.get("prompt", "")), tokens, temp,
+                                   bool(req.get("stop_newline", True)))
         except Exception as e:
             return self._json({"error": str(e)}, 400)
 
@@ -87,19 +100,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Connection", "close")  # HTTP/1.0: body streams until close
         self.send_header("Cache-Control", "no-cache")
+        for k, v in headers.items():
+            self.send_header(k, v)
         self.end_headers()
         try:
-            out = 0
-            for ch in m.stream(prompt, tokens, temp):
-                if stop_newline and ch == "\n" and out > 0:
-                    break
-                if ch == "\n" and out == 0:
-                    continue
+            for ch in chars:
                 self.wfile.write(ch.encode())
                 self.wfile.flush()
-                out += 1
         except (BrokenPipeError, ConnectionResetError):
             pass  # user hit stop
+
+
+def completion(m, prompt, tokens, temp, stop_newline):
+    out = 0
+    for ch in m.stream(prompt, tokens, temp):
+        if ch == "\n" and out == 0:
+            continue
+        if ch == "\n" and stop_newline:
+            return
+        out += 1
+        yield ch
 
 
 def main():

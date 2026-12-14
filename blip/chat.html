@@ -65,6 +65,14 @@
            background: var(--accent); color: var(--accent-ink); height: 44px; }
   button.stop { background: var(--ink); color: var(--bg); }
   button:disabled { opacity: .5; cursor: default; }
+  .sys { align-self: stretch; border: 1px dashed var(--line); border-radius: 12px; padding: 10px 14px;
+         font: 13px/1.5 var(--mono); color: var(--muted); }
+  .sys b { font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
+           display: block; margin-bottom: 2px; }
+  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); height: 30px;
+                 padding: 0 12px; font-size: 13px; border-radius: 8px; }
+  button.ghost:hover { border-color: var(--accent); }
+  [hidden] { display: none !important; }
   .hint { max-width: 760px; margin: 6px auto 0; font-size: 12px; color: var(--muted); }
 </style>
 </head>
@@ -79,18 +87,13 @@
       <input type="range" id="temp" min="0.1" max="1.5" step="0.05" value="0.8">
       <output id="tempOut">0.80</output></label>
     <label>max chars <input type="number" id="tokens" min="1" max="2000" value="200"></label>
-    <label title="Stop when the model ends a line"><input type="checkbox" id="stopNl" checked> one line</label>
+    <label title="Stop when the model ends a line" id="stopNlWrap"><input type="checkbox" id="stopNl" checked> one line</label>
+    <button type="button" class="ghost" id="newChat" hidden>New chat</button>
   </div>
 </header>
 
 <main id="scroll">
   <div class="thread" id="thread">
-    <div class="empty" id="empty">
-      <h2>Start a sentence, blip finishes it.</h2>
-      This is a tiny text-completion model, not an assistant. It continues whatever you type,
-      one character at a time, and only sees the last few characters.
-      <div class="chips" id="chips"></div>
-    </div>
   </div>
 </main>
 
@@ -104,9 +107,27 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let models = [], current = null, controller = null;
+let models = [], current = null, controller = null, history = [];
 
 const fmt = n => n.toLocaleString();
+const isChat = () => !!(current && current.system_prompt);
+
+const MODES = {
+  chat: {
+    title: "Talk to blip.",
+    body: "A tiny chat model trained on simple conversations. Every chat starts with the system prompt above. " +
+          "It remembers your earlier messages while they fit in its context window.",
+    chips: ["hi", "my name is sam", "tell me a joke", "what can you do?"],
+    placeholder: "say hi",
+  },
+  complete: {
+    title: "Start a sentence, blip finishes it.",
+    body: "This is a tiny text-completion model, not an assistant. It continues whatever you type, " +
+          "one character at a time, and only sees the last few characters.",
+    chips: ["the cat ", "a frog ", "my friend ", "the dog chases "],
+    placeholder: "the cat ",
+  },
+};
 
 async function loadModels() {
   try {
@@ -114,7 +135,8 @@ async function loadModels() {
     if (models.error) throw new Error(models.error);
   } catch (e) { $("stats").textContent = "could not load models: " + e.message; return; }
   $("model").innerHTML = models.map(m => `<option value="${m.name}">${m.name}</option>`).join("");
-  selectModel(models[models.length - 1].name);
+  const chat = models.find(m => m.system_prompt);
+  selectModel((chat || models[models.length - 1]).name);
 }
 
 function selectModel(name) {
@@ -125,6 +147,35 @@ function selectModel(name) {
     `<span><b>${current.layers}</b> layer · <b>${current.embd}</b> dim</span>` +
     `<span>context <b>${current.context}</b> chars</span>`;
   $("stats").title = "Known characters: " + current.vocab;
+  $("stopNlWrap").hidden = isChat();
+  $("newChat").hidden = !isChat();
+  reset();
+}
+
+function reset() {
+  if (controller) controller.abort();
+  history = [];
+  const mode = MODES[isChat() ? "chat" : "complete"];
+  const t = $("thread");
+  t.innerHTML = "";
+  if (isChat()) {
+    const sys = document.createElement("div"); sys.className = "sys";
+    sys.innerHTML = "<b>System prompt</b>";
+    sys.append(current.system_prompt);
+    t.appendChild(sys);
+  }
+  const empty = document.createElement("div"); empty.className = "empty"; empty.id = "empty";
+  const h = document.createElement("h2"); h.textContent = mode.title;
+  const chips = document.createElement("div"); chips.className = "chips";
+  mode.chips.forEach(p => {
+    const c = document.createElement("button"); c.type = "button"; c.className = "chip"; c.textContent = p;
+    c.onclick = () => send(p);
+    chips.appendChild(c);
+  });
+  empty.append(h, mode.body, chips);
+  t.appendChild(empty);
+  $("input").placeholder = mode.placeholder;
+  $("input").focus();
 }
 
 function unknownChars(text) {
@@ -150,43 +201,55 @@ function setBusy(busy) {
 }
 
 async function send(prompt) {
-  if (!current || !prompt.trim()) return;
+  if (!current || !prompt.trim() || controller) return;
+  const chat = isChat();
   add("you", prompt);
   const bot = add("bot");
-  const echo = document.createElement("span"); echo.className = "echo";
-  echo.textContent = prompt.toLowerCase().slice(-current.context);
   const out = document.createElement("span");
   const cursor = document.createElement("span"); cursor.className = "cursor";
-  bot.append(echo, out, cursor);
+  if (!chat) {
+    const echo = document.createElement("span"); echo.className = "echo";
+    echo.textContent = prompt.toLowerCase().slice(-current.context);
+    bot.append(echo);
+  }
+  bot.append(out, cursor);
 
   const bad = unknownChars(prompt);
+  const temp = +$("temp").value, tokens = +$("tokens").value;
+  const req = chat
+    ? { url: "/api/chat", body: { ckpt: current.name, temperature: temp, tokens,
+          messages: [...history, { role: "user", content: prompt }] } }
+    : { url: "/api/generate", body: { ckpt: current.name, prompt, temperature: temp, tokens,
+          stop_newline: $("stopNl").checked } };
+
   const t0 = performance.now();
   controller = new AbortController();
   setBusy(true);
-  let n = 0, note = "";
+  let note = "", dropped = 0, ok = false;
   try {
-    const res = await fetch("/api/generate", {
+    const res = await fetch(req.url, {
       method: "POST", signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ckpt: current.name, prompt, tokens: +$("tokens").value,
-                             temperature: +$("temp").value, stop_newline: $("stopNl").checked }),
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(req.body),
     });
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+    dropped = +(res.headers.get("X-Dropped-Turns") || 0);
     const reader = res.body.getReader(), dec = new TextDecoder();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const s = dec.decode(value, { stream: true });
-      out.textContent += s; n += s.length;
+      out.textContent += dec.decode(value, { stream: true });
       $("scroll").scrollTop = $("scroll").scrollHeight;
     }
+    ok = true;
   } catch (e) {
     note = e.name === "AbortError" ? "stopped" : "error: " + e.message;
   }
   cursor.remove();
-  const ms = performance.now() - t0;
+  if (chat && ok) history.push({ role: "user", content: prompt }, { role: "blip", content: out.textContent });
+
   const meta = document.createElement("div"); meta.className = "meta";
-  meta.textContent = `${n} chars · ${(ms / 1000).toFixed(2)}s · temp ${(+$("temp").value).toFixed(2)}` + (note ? ` · ${note}` : "");
+  meta.textContent = `${out.textContent.length} chars · ${((performance.now() - t0) / 1000).toFixed(2)}s · temp ${temp.toFixed(2)}` +
+    (dropped ? ` · ${dropped} oldest turn${dropped > 1 ? "s" : ""} out of context` : "") + (note ? ` · ${note}` : "");
   if (bad.length) {
     const w = document.createElement("span"); w.className = "warn";
     w.textContent = ` · ignored unknown: ${bad.map(c => JSON.stringify(c)).join(" ")}`;
@@ -210,16 +273,10 @@ $("input").addEventListener("keydown", e => {
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
 $("input").addEventListener("input", autosize);
 $("model").addEventListener("change", e => selectModel(e.target.value));
+$("newChat").addEventListener("click", reset);
 $("temp").addEventListener("input", e => $("tempOut").textContent = (+e.target.value).toFixed(2));
 
-["the cat ", "a frog ", "my friend ", "the dog chases "].forEach(p => {
-  const c = document.createElement("button"); c.type = "button"; c.className = "chip"; c.textContent = p;
-  c.onclick = () => send(p);
-  $("chips").appendChild(c);
-});
-
 loadModels();
-$("input").focus();
 </script>
 </body>
 </html>
