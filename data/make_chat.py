@@ -17,9 +17,14 @@ Dialogues are separated by a blank line. Output: data/chat.txt
 """
 import random
 import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from blip.tools import calc as calc_tool  # noqa: E402  the same calculator the server runs
 
 SYSTEM = "you are blip, a tiny friendly bot. keep answers short and kind."
-MAX_CHARS = 447  # a whole dialogue must fit the model's context window (448)
+MAX_CHARS = 511  # a whole dialogue must fit the model's context window (512)
 
 # Names kept out of training so eval_chat.py can test copying of unseen names.
 HELD_OUT = ["priya", "anuj", "fatima", "kenji", "bartholomew", "marguerite", "dmitri", "sven", "olu", "xi",
@@ -223,10 +228,10 @@ OBJECTS = ["car", "phone", "laptop", "bike", "sink", "printer", "website", "essa
 UNKNOWN_USER = [
     "can you fix my {o}", "write my {o} for me", "how do i fix my {o}", "can you build a {o}", "make me a {o}",
     "review my {o}", "check my {o}", "can you write {lang} code", "do you speak {lang}",
-    "what time is it", "what day is it", "what is the meaning of life", "can you drive a car", "what is the answer",
+    "what is the meaning of life", "can you drive a car", "what is the answer",
     "translate this for me", "do my homework", "what should i invest in", "can you see me", "call my mom",
     "play some music", "set an alarm", "what is my password", "order me a pizza", "book a flight for me",
-    "what is {d} to the power of {d}", "what is the square root of {d}",
+    "what is the square root of {d}",
 ]
 
 QUESTION_WORDS = {"what", "what's", "how", "how's", "who", "where", "when", "why", "do", "are", "can", "will",
@@ -347,6 +352,144 @@ MUL_Q = ["what is {a} times {b}", "what's {a} x {b}", "{a} x {b}", "{a}*{b}", "{
 DIV_Q = ["what is {a} divided by {b}", "{a} / {b}", "{a}/{b}", "what's {a} divided by {b}", "divide {a} by {b}"]
 NICE = ["", "", "", "easy! ", "let me think. ", "ok! ", "sure! "]
 
+# v1.3: all arithmetic goes through the calculator tool. blip writes `calc: <expr>`, the server
+# answers with `result: <number>`, and blip says "<expr> = <number>."
+PCT_Q = ["what's {a}% of {b}", "what is {a}% of {b}", "{a}% of {b}", "how much is {a}% of {b}", "calculate {a}% of {b}"]
+SQ_Q = ["what's {a} squared", "{a} squared", "what is {a} squared", "square of {a}"]
+MANY_Q = ["what's {e}", "what is {e}", "{e}", "calculate {e}", "can you work out {e}", "how much is {e}", "solve {e}"]
+CALC_SAY = ["", "", "", "", "that's ", "the answer is ", "it's "]
+
+THINGS_COUNT = ["apples", "candies", "books", "pens", "cookies", "marbles", "stickers", "coins", "cards", "eggs",
+                "oranges", "balloons", "toys", "shells", "pencils", "flowers", "bananas", "cupcakes"]
+MONEY = ["rupees", "dollars", "euros", "pounds", "coins"]
+GROUPS = ["boxes", "bags", "rows", "packs", "baskets", "plates", "shelves", "jars"]
+
+
+def number(rng, big=False):
+    r = rng.random()
+    if not big and r < 0.35:
+        return rng.randint(0, 99)
+    if r < 0.6:
+        return rng.randint(100, 999)
+    if r < 0.85:
+        return rng.randint(1000, 99999)
+    return round(rng.uniform(0.1, 999), rng.choice([1, 1, 2]))
+
+
+def num(v):
+    return str(v)
+
+
+def arithmetic(rng):
+    """(question, expression) over all kinds of sums."""
+    k = rng.random()
+    if k < 0.22:
+        a, b = number(rng), number(rng)
+        return rng.choice(ADD_Q).format(a=a, b=b), f"{a} + {b}"
+    if k < 0.4:
+        a, b = number(rng), number(rng)
+        if rng.random() < 0.75:
+            a, b = max(a, b), min(a, b)
+        return rng.choice(SUB_Q).format(a=a, b=b), f"{a} - {b}"
+    if k < 0.58:
+        a = rng.randint(2, 999) if rng.random() < 0.8 else number(rng)
+        b = rng.randint(2, 99)
+        return rng.choice(MUL_Q).format(a=a, b=b), f"{a} x {b}"
+    if k < 0.7:
+        b = rng.randint(2, 50)
+        a = b * rng.randint(2, 400) if rng.random() < 0.7 else rng.randint(10, 9999)
+        return rng.choice(DIV_Q).format(a=a, b=b), f"{a} / {b}"
+    if k < 0.78:
+        a, b = rng.choice([5, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 8, 3]), rng.choice([40, 80, 100, 120, 200, 250, 500, 1000, 60, 90, 360, 1500])
+        return rng.choice(PCT_Q).format(a=a, b=b), f"{a}% of {b}"
+    if k < 0.83:
+        a = rng.randint(2, 99)
+        return rng.choice(SQ_Q).format(a=a), f"{a} x {a}"
+    # three or four numbers, sometimes with brackets
+    n = rng.choice([3, 3, 4])
+    parts = [str(rng.randint(1, 999))]
+    for _ in range(n - 1):
+        parts += [rng.choice(["+", "-", "x", "+"]), str(rng.randint(1, 99))]
+    e = " ".join(parts)
+    if rng.random() < 0.2:
+        e = f"({parts[0]} {parts[1]} {parts[2]}) {' '.join(parts[3:])}"
+    q = rng.choice(MANY_Q).format(e=e if rng.random() < 0.6 else e.replace(" ", ""))
+    return q, e
+
+
+def word_problem(rng):
+    """(question, expression, answer sentence with {r} for the number)."""
+    t, k = rng.choice(THINGS_COUNT), rng.random()
+    if k < 0.25:
+        a = rng.randint(5, 500); b = rng.randint(1, a)
+        did = rng.choice(["ate", "gave away", "lost", "sold", "used", "gave my friend", "dropped"])
+        q = rng.choice([f"i had {a} {t} and {did} {b}. how many are left?", f"i have {a} {t}. i {did} {b}. how many do i have now?",
+                        f"if i have {a} {t} and {did} {b}, how many are left?"])
+        return q, f"{a} - {b}", f"you have {{r}} {t} left."
+    if k < 0.45:
+        a, b = rng.randint(1, 500), rng.randint(1, 500)
+        q = rng.choice([f"i have {a} {t} and get {b} more. how many now?", f"i had {a} {t} and my mom gave me {b}. how many do i have?",
+                        f"there are {a} {t} and {b} more come. how many in total?"])
+        return q, f"{a} + {b}", f"you have {{r}} {t} in total."
+    if k < 0.65:
+        a, b, g = rng.randint(2, 60), rng.randint(2, 60), rng.choice(GROUPS)
+        q = rng.choice([f"there are {a} {g} with {b} {t} each. how many {t}?", f"{a} {g} of {b} {t}. how many {t} in all?",
+                        f"if each of {a} {g} has {b} {t}, how many {t} are there?"])
+        return q, f"{a} x {b}", f"that's {{r}} {t} in all."
+    if k < 0.8:
+        b = rng.randint(2, 12); a = b * rng.randint(1, 40)
+        q = rng.choice([f"i want to share {a} {t} with {b} friends equally. how many each?",
+                        f"split {a} {t} between {b} people. how many does each get?", f"{a} {t} shared by {b} kids, how many each?"])
+        return q, f"{a} / {b}", "each one gets {r}."
+    money, price, n = rng.choice(MONEY), rng.randint(2, 900), rng.randint(2, 30)
+    item = rng.choice(["pen", "book", "ticket", "shirt", "toy", "coffee", "pizza", "notebook", "cake"])
+    q = rng.choice([f"one {item} costs {price} {money}. how much for {n}?", f"if a {item} is {price} {money}, what do {n} cost?",
+                    f"{n} {item}s at {price} {money} each, how much in total?"])
+    return q, f"{n} x {price}", f"that costs {{r}} {money}."
+
+
+FOLLOW_MATH = [("and minus {b}?", "-"), ("now subtract {b}", "-"), ("take away {b}", "-"), ("and plus {b}?", "+"),
+               ("add {b} to that", "+"), ("now add {b}", "+"), ("and times {b}?", "x"), ("multiply that by {b}", "x"),
+               ("divide that by {b}", "/"), ("what's that times {b}?", "x"), ("and divided by {b}?", "/")]
+FOLLOW_FIXED = [("double it", "x", 2), ("double that", "x", 2), ("half of that?", "/", 2), ("and half of it?", "/", 2),
+                ("triple it", "x", 3)]
+
+CLOCK_Q = ["what time is it", "what's the time", "what day is it", "what's the date today", "what's today's date",
+           "what year is it", "is it morning or evening", "what's the date", "tell me the time", "what day is today",
+           "what month is it", "do you know the time"]
+CLOCK_SAY = ["right now it's {r}.", "it's {r}.", "it is {r}.", "my clock says {r}."]
+DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+
+def fake_clock(rng):
+    return (f"{rng.choice(DAYS)}, {rng.randint(1, 28)} {rng.choice(MONTHS)} {rng.randint(2020, 2035)}, "
+            f"{rng.randint(1, 12)}:{rng.randint(0, 59):02d} {rng.choice(['am', 'pm'])}")
+
+
+# things blip can't do: answer honestly instead of searching
+CANT_ASK = ["write a poem about {x}", "write me a story about {x}", "write an essay on {x}", "write an email to my {p}",
+            "can you write a song about {x}", "translate {w} to {lang}", "how do you say {w} in {lang}",
+            "write python code to sort a list", "write code for a website", "draw me a {x}", "make a picture of a {x}",
+            "summarize this article", "write a letter to my {p}", "compose a tweet about {x}", "can you help me write an email to my {p}"]
+CANT_SAY = ["i can't write that yet, i'm a tiny bot. but i can chat, do math, and look things up!",
+            "that's too much for me, sorry! i'm good at small chats, sums, and quick searches.",
+            "i'm not able to do that. i can chat, work out sums, or search something for you."]
+LANGS = ["french", "spanish", "hindi", "german", "japanese", "italian"]
+WORDS = ["hello", "thank you", "good morning", "cat", "friend", "water", "love"]
+ABOUT_ASK = ["tell me about yourself", "who are you", "what are you", "describe yourself", "introduce yourself",
+             "how do you work", "what is blip", "are you a robot"]
+ABOUT_SAY = ["i'm blip, a tiny chat bot. i can chat, do math with my calculator, and look things up on the web.",
+             "i'm blip! a small friendly bot. i chat, work out sums, and search the web when i don't know something."]
+HUH_SAY = ["hmm, i didn't catch that. can you say it another way?", "sorry, i don't understand. can you try again?",
+           "i'm not sure what you mean. could you say it differently?"]
+
+
+def gibberish(rng):
+    letters = "asdfghjklqwertyuiopzxcvbnm"
+    words = ["".join(rng.choice(letters) for _ in range(rng.randint(2, 7))) for _ in range(rng.randint(1, 4))]
+    return " ".join(words)
+
 
 def two_digit(rng):
     while True:
@@ -466,6 +609,7 @@ class Chat:
         self.name_at = self.hobby_at = 0
         self.name_wait = rng.choice([1, 2, 3, 4, 5, 6, 99])   # 99: never asked
         self.hobby_wait = rng.choice([1, 2, 3, 4, 99, 99])
+        self.last_value = self.last_topic = None  # for "and minus 20?" / "when was he born?"
 
     def p(self, xs):
         return self.rng.choice(xs)
@@ -748,36 +892,63 @@ class Chat:
             self.named(["good night, {name}! sweet dreams."], ["good night! sweet dreams.", "sleep well, friend!"])
 
 
+    def tool(self, kind, arg, result, answer):
+        return f"{kind}: {arg}\nresult: {result}\nblip: {answer}"
+
+    def calc_answer(self, expr, value, sentence=None):
+        """'345 + 278 = 623.' and for word problems the sentence after it."""
+        lead = f"{self.p(CALC_SAY)}" if not sentence else ""
+        out = f"{lead}{expr} = {value}."
+        return out + (" " + sentence.format(r=value) if sentence else "")
+
     def math(self):
         self.exact = True
-        r = self.rng.random()
-        if r < 0.3:  # single digits
-            a, b = self.rng.randint(0, 9), self.rng.randint(0, 9)
-            if self.rng.random() < 0.6:
-                return self.p(ADD_Q).format(a=a, b=b), f"{self.p(NICE)}{a} + {b} = {a + b}."
-            a, b = max(a, b), min(a, b)
-            return self.p(SUB_Q).format(a=a, b=b), f"{self.p(NICE)}{a} - {b} = {a - b}."
-        if r < 0.55:
-            a, b = two_digit(self.rng)
-            return self.p(ADD_Q).format(a=a, b=b), add_steps(a, b)
-        if r < 0.72:
-            a, b = two_digit(self.rng)
-            a, b = max(a, b), min(a, b)
-            step = sub_steps(a, b) if b >= 10 else sub_steps_one(a, b)
-            return self.p(SUB_Q).format(a=a, b=b), step
-        if r < 0.9:  # times tables
-            a, b = self.rng.randint(0, 12), self.rng.randint(0, 12)
-            return self.p(MUL_Q).format(a=a, b=b), f"{self.p(NICE)}{a} x {b} = {a * b}."
-        if r < 0.96:
-            b, c = self.rng.randint(1, 12), self.rng.randint(0, 12)
-            return self.p(DIV_Q).format(a=b * c, b=b), f"{self.p(NICE)}{b * c} / {b} = {c}."
-        a, b = self.rng.randint(100, 99999), self.rng.randint(10, 9999)
-        return self.p(ADD_Q + MUL_Q).format(a=a, b=b), self.p([
-            "that's too big for my tiny brain! i can do numbers up to 99.",
-            "whoa, big numbers! i can only do math up to 99."])
+        if self.rng.random() < 0.3:
+            q, expr, sentence = word_problem(self.rng)
+        else:
+            (q, expr), sentence = arithmetic(self.rng), None
+        value = calc_tool(expr)
+        if value is None:
+            return q, self.tool("calc", expr, "can't work that out.", "hmm, my calculator couldn't do that one.")
+        self.last_value, self.pending = value, ("math_more" if self.rng.random() < 0.35 else None)
+        return q, self.tool("calc", expr, value, self.calc_answer(expr, value, sentence))
+
+    def math_more(self):
+        """Follow-up on the last answer: 'and minus 20?' -> calc: 85 - 20."""
+        self.exact = True
+        prev = self.last_value
+        if self.rng.random() < 0.2:
+            q, op, b = self.p(FOLLOW_FIXED)
+        else:
+            q, op = self.p(FOLLOW_MATH)
+            b = self.rng.randint(2, 9) if op in "x/" else self.rng.randint(1, 999)
+            q = q.format(b=b)
+        expr = f"{prev} {op} {b}"
+        value = calc_tool(expr)
+        if value is None:
+            return q, self.tool("calc", expr, "can't work that out.", "hmm, my calculator couldn't do that one.")
+        self.last_value, self.pending = value, ("math_more" if self.rng.random() < 0.25 else None)
+        return q, self.tool("calc", expr, value, self.calc_answer(expr, value))
+
+    def clock(self):
+        r = fake_clock(self.rng)
+        return self.p(CLOCK_Q), self.tool("clock", "now", r, self.p(CLOCK_SAY).format(r=r))
+
+    def cant(self):
+        q = self.p(CANT_ASK).format(x=self.p(PETS + FOODS + ["the sea", "rain", "my city", "friendship", "space"]),
+                                    p=self.p(PEOPLE), w=self.p(WORDS), lang=self.p(LANGS))
+        return q, self.p(CANT_SAY)
+
+    def about(self):
+        return self.p(ABOUT_ASK), self.p(ABOUT_SAY)
+
+    def huh(self):
+        return gibberish(self.rng), self.p(HUH_SAY)
 
     def search(self):
         self.exact = True
+        if self.rng.random() < 0.4:
+            return self.search_followable()
         u, query, result = search_case(self.rng)
         r = self.rng.random()
         if r < 0.06:
@@ -790,10 +961,54 @@ class Chat:
             shown = result + " " + extra
         return u, f"search: {query}\nresult: {shown}\nblip: {self.p(SEARCH_SAY)}{result}"
 
+    def search_followable(self):
+        """A capital or a person, remembered so the next turn can ask about it."""
+        nm = lambda: random_name(self.rng)
+        if self.rng.random() < 0.5:
+            place, city = nm(), nm()
+            self.last_topic = ("capital", place)
+            u = self.p(["what is the capital of {x}", "what's the capital of {x}", "capital of {x}"]).format(x=place)
+            r = self.p([f"the capital of {place} is {city}.", f"{city} is the capital and largest city of {place}."])
+            q = f"capital of {place}"
+        else:
+            person = f"{nm()} {nm()}"
+            self.last_topic = ("person", person)
+            u = self.p(["who is {x}", "who was {x}", "tell me about {x}", "who's {x}"]).format(x=person)
+            r = f"{person} is a {self.p(NATIONS)} {self.p(JOBS)} known for {self.p(KNOWN_FOR)}."
+            q = person
+        self.pending = "search_more" if self.rng.random() < 0.7 else None
+        return u, f"search: {q}\nresult: {r}\nblip: {self.p(SEARCH_SAY)}{r}"
+
+    def search_more(self):
+        """'and of japan?' -> search: capital of japan; 'when was he born?' -> search: <person> born."""
+        self.exact = True
+        kind, x = self.last_topic
+        nm = lambda: random_name(self.rng)
+        if kind == "capital":
+            other, city = nm(), nm()
+            u = self.p(["and of {x}?", "what about {x}?", "and {x}?", "how about {x}?", "and the capital of {x}?"]).format(x=other)
+            q, r = f"capital of {other}", self.p([f"the capital of {other} is {city}.", f"{city} is the capital of {other}."])
+            self.last_topic = ("capital", other)
+            self.pending = "search_more" if self.rng.random() < 0.3 else None
+        else:
+            he = self.p(["he", "she", "they"])
+            k = self.rng.random()
+            if k < 0.4:
+                u = self.p([f"when was {he} born?", f"what year was {he} born?"])
+                q, r = f"{x} born", f"{x} was born in {self.rng.randint(1800, 2005)} in {nm()}."
+            elif k < 0.7:
+                u = self.p([f"where is {he} from?", f"where was {he} born?"])
+                q, r = f"{x} from", f"{x} was born in {nm()}, a {self.p(PLACE_KIND)} in {self.p(REGION)} {nm()}."
+            else:
+                u = self.p([f"what is {he} famous for?", f"why is {he} famous?", "tell me more", f"what did {he} do?"])
+                q, r = f"{x} famous for", f"{x} is best known for {self.p(KNOWN_FOR)}."
+        return u, f"search: {q}\nresult: {r}\nblip: {self.p(SEARCH_SAY)}{r}"
+
     # --- turn selection ---
 
     ANSWERS = {"mood": "mood", "name": "intro", "joke": "joke_answer", "hobby": "like", "talk": "talk",
-               "vent": "vent", "food": "food", "color": "color", "pet": "pet_name", "slept": "slept", "laugh": "laugh", "how_was": "how_was"}
+               "vent": "vent", "food": "food", "color": "color", "pet": "pet_name", "slept": "slept", "laugh": "laugh", "how_was": "how_was",
+               "math_more": "math_more", "search_more": "search_more"}
 
     def topic(self):
         # ask blip to recall the name / hobby after a random wait, so it learns to look far back
@@ -806,7 +1021,7 @@ class Chat:
         weighted = [("intro", 10 if not self.name else 0), ("like", 5 if not self.hobby else 0), ("my_name", 3),
                     ("my_hobby", 2), ("bad_event", 9), ("good_event", 6), ("went", 2), ("how_are_you", 5), ("mood", 5), ("joke", 5), ("bot_name", 4), ("can_do", 3),
                     ("angry", 1), ("bored", 2), ("plans", 2), ("hungry", 2), ("color_q", 2), ("pet_have", 3),
-                    ("greet", 2), ("morning", 1), ("thanks", 3), ("bye", 2), ("night", 1), ("unknown", 7), ("simple", 32), ("math", 20), ("search", 16)]
+                    ("greet", 2), ("morning", 1), ("thanks", 3), ("bye", 2), ("night", 1), ("unknown", 6), ("simple", 30), ("math", 22), ("search", 16), ("clock", 2), ("cant", 3), ("about", 2), ("huh", 2)]
         names, weights = zip(*weighted)
         return getattr(self, self.rng.choices(names, weights)[0])()
 
@@ -814,6 +1029,8 @@ class Chat:
         self.turns += 1
         pending, self.pending = self.pending, None
         self.exact = False  # True when the user text holds a word blip must copy: no typos there
+        if pending in ("math_more", "search_more"):  # tool follow-ups only make sense right after
+            return getattr(self, pending)()
         if pending and self.rng.random() < (0.5 if pending == "laugh" else 0.85):
             fn = getattr(self, self.ANSWERS[pending])
             return fn(asked=True) if pending in ("name", "hobby") else fn()
@@ -826,20 +1043,26 @@ def dialogue(rng):
     chat = Chat(rng)
     lines = [f"system: {SYSTEM}"]
     size = len(lines[0])
-    for i in range(rng.choice([1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7])):
+    turns = []
+    for i in range(rng.choice([1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8])):
         user, bot = chat.turn(first=i == 0)
         user = style(rng, user, noisy=not chat.exact)
         add = len(user) + len(bot) + len("user: \nblip: \n")
         if size + add > MAX_CHARS:
             break
-        lines += [f"user: {user}", f"blip: {bot}"]
+        turns.append((user, bot))
         size += add
+    for k, (user, bot) in enumerate(turns):
+        # the chat server drops the result lines of older lookups from the prompt: train on both views
+        if k < len(turns) - 1 and "\nresult: " in bot and rng.random() < 0.5:
+            bot = "\n".join(l for l in bot.split("\n") if not l.startswith("result: "))
+        lines += [f"user: {user}", f"blip: {bot}"]
     return "\n".join(lines)
 
 
 def main():
     rng = random.Random(0)
-    dialogues = [dialogue(rng) for _ in range(60000)]
+    dialogues = [dialogue(rng) for _ in range(80000)]
     open("data/chat.txt", "w").write("\n\n".join(dialogues) + "\n")
     turns = sum(d.count("\nuser: ") for d in dialogues)
     print(f"{len(dialogues)} dialogues, {turns} turns, longest {max(map(len, dialogues))} chars")

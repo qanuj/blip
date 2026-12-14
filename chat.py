@@ -30,6 +30,21 @@ _models: dict[tuple, CharModel] = {}
 _lock = threading.Lock()
 
 
+# Brand name per checkpoint. Signal-themed ladder: each one reaches a little further.
+# Future presets: 1m -> "Pulse", 1b -> "Beacon".
+MODEL_NAMES = {
+    "ckpt_1k.pt": "Spark",            # 896 params, first flicker of text
+    "ckpt_chat.pt": "Ping",           # v1.0, first replies
+    "ckpt_chat_v1.1.pt": "Chirp",     # v1.1, friendly chat + memory
+    "ckpt_chat_v1.2.pt": "Sonar",     # v1.2, sends out a search, listens for the result
+    "ckpt_chat_v1.3.pt": "Relay",     # v1.3, hands sums, time and lookups to its tools
+}
+
+
+def label(name):
+    return MODEL_NAMES.get(name) or name.removeprefix("ckpt_").removesuffix(".pt")
+
+
 def checkpoints():
     return sorted(p.name for p in ROOT.glob("*.pt"))
 
@@ -49,6 +64,7 @@ def info(name):
     c = m.model.config
     return {
         "name": name,
+        "label": label(name),
         "params": m.model.num_params(),
         "vocab": "".join(m.chars).replace("\n", "⏎"),
         "context": c.block_size,
@@ -57,6 +73,7 @@ def info(name):
         "system_prompt": m.system_prompt,
         "can_search": m.system_prompt is not None and "=" in m.stoi,  # v1.2+ trained with search + math
         "search_provider": web.provider(),
+        "has_tools": bool(m.system_prompt) and "%" in m.chars,
     }
 
 
@@ -129,13 +146,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def chat_events(m, msgs, tokens, temp, finder):
-    """One JSON object per line: {"dropped": n}, {"search": q}, {"result": text, "url": u}, {"t": chars}."""
+    """One JSON object per line: {"dropped": n}, {"tool": "search"|"calc"|"clock", "q": arg} (searches also
+    send {"search": q}), {"result": text, "url": u}, {"t": chars}."""
     yield json.dumps({"dropped": m.chat_prompt(msgs)[1]}) + "\n"
     for ev in m.chat(msgs, tokens, temp, search=finder):
         if ev[0] == "text":
             yield json.dumps({"t": ev[1]}) + "\n"
         elif ev[0] == "search":
-            yield json.dumps({"search": ev[1]}) + "\n"
+            yield json.dumps({"tool": "search", "q": ev[1], "search": ev[1]}) + "\n"
+        elif ev[0] == "tool":
+            yield json.dumps({"tool": ev[1], "q": ev[2]}) + "\n"
         else:
             yield json.dumps({"result": ev[1], "url": ev[2]}) + "\n"
 

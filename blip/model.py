@@ -22,6 +22,7 @@ class Config:
 PRESETS = {
     "1k":  dict(block_size=16,  n_layer=1,  n_head=2,  n_embd=8,    mlp_ratio=2),
     "chat": dict(block_size=384, n_layer=4, n_head=4, n_embd=128,  mlp_ratio=4),  # ~0.85M, conversations
+    "chat-v1.3": dict(block_size=512, n_layer=6, n_head=6, n_embd=192, mlp_ratio=4),  # ~2.7M, calc/clock/search tools
     "chat-v1.2": dict(block_size=448, n_layer=4, n_head=4, n_embd=136, mlp_ratio=4),  # v1.1 + math + search
     "chat-v1.1": dict(block_size=448, n_layer=4, n_head=4, n_embd=136, mlp_ratio=4),  # ~0.95M, friend-style chat
     "1m":  dict(block_size=128, n_layer=4,  n_head=4,  n_embd=144,  mlp_ratio=4),
@@ -138,9 +139,9 @@ class CharModel:
         r"to meet you, ([a-z' ]{1,30}?)[!.]", r"^(?:hi|hello,?) ([a-z' ]{1,30}?)! (?:i'm happy|good to)",
         r"^([a-z' ]{1,30}?)! what a nice name")]
 
-    FILLER = set("hey hi ok okay so um blip please".split())  # dropping these from a query is fine
+    FILLER = set("hey hi ok okay so um blip please he she they him them more".split())  # fine to leave out of a query
     EXACT_QUOTE = True  # once blip starts repeating a search result, the server completes it verbatim
-    NO_QUOTE = ("nothing found.", "search is off.")
+    NO_QUOTE = ("nothing found.", "search is off.", "can't work that out.")
     PIN_AT = "late"  # "late": pinned facts sit just before the last exchange; "start": at the top
     REWRITE = True
 
@@ -150,9 +151,11 @@ class CharModel:
         latest turns that told blip a fact (name, hobby) are kept and the rest of the
         space goes to the most recent turns; other old turns are dropped."""
         last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
-        messages = [m for i, m in enumerate(messages)  # older lookups: drop the search and result lines,
-                    if i >= last_user or not (m["role"] == "result"  # keep blip's answer
-                                              or (m["role"] == "blip" and m["content"].startswith("search: ")))]
+        # older lookups: drop their result lines (long, and they leak into new queries). Models with tools
+        # (v1.3+) keep the short "search: x" / "calc: x" lines, which follow-ups need; older ones drop them too.
+        messages = [m for i, m in enumerate(messages)
+                    if i >= last_user or not (m["role"] == "result" or (
+                        not self.has_tools and m["role"] == "blip" and m["content"].startswith("search: ")))]
         head = f"system: {self.system_prompt}\n"
         turns = [f"{m['role']}: {self.clean(m['content'].replace(chr(10), ' ')).strip()}\n" for m in messages]
         tail = "blip: "
@@ -205,69 +208,113 @@ class CharModel:
             kept = [last]
         return head + "".join(out) + tail, len(turns) - len(kept)
 
+    TOOLS = ("search: ", "calc: ", "clock: ")
+
+    @property
+    def has_tools(self):
+        return "%" in self.chars  # v1.3 data brought % and brackets with the calculator
+
+    def _query(self, line, messages):
+        """The search query, kept to words the user typed (this turn or the last few) or that an earlier
+        query used, so nothing leaks in from older answers. Falls back to the user's own words."""
+        users = [self.clean(m["content"]) for m in messages if m["role"] == "user"]
+        asked = users[-1]
+        typed = set(re.findall(r"[a-z0-9'.]+", " ".join(users[-3:] if self.has_tools else users[-1:])))
+        if self.has_tools:
+            typed |= {w for m in messages[-8:] if m["role"] == "blip" and m["content"].startswith("search: ")
+                      for w in m["content"][8:].split()}
+        query = []
+        for w in line[8:].split()[:10]:
+            if w in query:  # repeated word: the model started looping
+                break
+            if w in typed:
+                query.append(w)
+        query = " ".join(query)
+        from .search import content  # the same stop words the search uses
+        if set(content(asked.replace("'", ""))) - set(query.replace("'", "").split()) - self.FILLER:
+            # the model dropped part of the question ("india from usa"): search what was typed
+            query = re.sub(r"^(hey|hi|ok|okay|so|um|blip)\b[ ,]*|^(can|could) you (please )?(tell me )?|[?!.]+$", "", asked).strip()
+        return query
+
     def chat(self, messages, max_new_tokens=200, temperature=0.8, top_k=None, search=None):
-        """Yield events for one bot turn: ("text", chars), and when the model asks to look
-        something up, ("search", query) then ("result", text, url) before its answer.
-        search: function(query) -> {"text", "url"} or None; None here means search is off."""
+        """Yield events for one bot turn: ("text", chars). When the model uses a tool first:
+        ("search", query) or ("tool", "calc"|"clock", arg), then ("result", text, url), then its answer.
+        search: function(query) -> {"text", "url"} or None; None here means search is off.
+        calc and clock run locally (blip/tools.py)."""
+        from . import tools
+        prefixes = self.TOOLS if self.has_tools else self.TOOLS[:1]
         line, held = "", True
         for ch in self.stream(self.chat_prompt(messages)[0], max_new_tokens, temperature, top_k):
             if ch == "\n":
                 break
             line += ch
-            if held and len(line) > 80:  # a query should be short: a long one is the model looping
+            if held and len(line) > 80:  # a tool line should be short: a long one is the model looping
                 break
-            if held and not ("search: ".startswith(line) or line.startswith("search: ")):
+            if held and not any(p.startswith(line) or line.startswith(p) for p in prefixes):
                 held = False
                 yield ("text", line)  # an ordinary reply: release what was held back
             elif not held:
                 yield ("text", ch)
         if not held:
             return
-        if not line.startswith("search: ") or not line[8:].strip():
+        kind = next((p[:-2] for p in prefixes if line.startswith(p) and line[len(p):].strip()), None)
+        if not kind:
             if line:
                 yield ("text", line)
             return
-        asked = self.clean(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
-        typed = set(re.findall(r"[a-z0-9'.]+", asked))
-        query = []
-        for w in line[8:].split()[:10]:
-            if w in query:  # repeated word: the model started looping
-                break
-            if w in typed:  # only words the user typed: nothing leaks in from earlier turns
-                query.append(w)
-        query = " ".join(query)
-        from .search import content  # the same stop words the search uses
-        if set(content(asked.replace("'", ""))) - set(query.replace("'", "").split()) - self.FILLER:
-            # the model dropped too much of the question ("india from usa"): search what was typed
-            query = re.sub(r"^(hey|hi|ok|okay|so|um|blip)\b[ ,]*|^(can|could) you (please )?(tell me )?|[?!.]+$", "", asked).strip()
-        yield ("search", query)
         url = ""
-        if search is None:
-            text = "search is off."
+        if kind == "search":
+            arg = self._query(line, messages)
+            yield ("search", arg)
+            if search is None:
+                text = "search is off."
+            else:
+                try:
+                    found = search(arg)
+                except Exception:
+                    found = None
+                text, url = (found["text"], found.get("url", "")) if found else ("nothing found.", "")
+        elif kind == "calc":
+            arg = re.sub(r"[^0-9 .+\-*/x()%a-z]", "", line[6:]).strip()[:60]
+            yield ("tool", "calc", arg)
+            text = tools.calc(arg) or "can't work that out."
         else:
-            try:
-                found = search(query)
-            except Exception:
-                found = None
-            text, url = (found["text"], found.get("url", "")) if found else ("nothing found.", "")
+            arg = "now"
+            yield ("tool", "clock", arg)
+            text = tools.clock()
         yield ("result", text, url)
-        follow = messages + [{"role": "blip", "content": line}, {"role": "result", "content": text}]
-        limit = min(max_new_tokens, len(text) + 40)  # the answer repeats the result: stop runaway loops
-        said = ""
-        for ch in self.stream(self.chat_prompt(follow)[0], limit, temperature, top_k):
+        follow = messages + [{"role": "blip", "content": f"{kind}: {arg}"}, {"role": "result", "content": text}]
+        quoting = kind != "calc" and text not in self.NO_QUOTE  # long passages: finish the quote exactly
+        limit = min(max_new_tokens, len(text) + (40 if quoting else len(arg) + 90))
+        said, base = "", self.chat_prompt(follow)[0]
+        exact = kind == "calc" and text != "can't work that out."
+        steps = self.stream(base, limit, temperature, top_k)
+        for ch in steps:
             if ch == "\n":
                 return
             said += ch
             yield ("text", ch)
-            if self.EXACT_QUOTE and text not in self.NO_QUOTE:
+            if exact and said.endswith("= "):
+                # the model is about to write the answer: write the calculator's number, not its guess
+                said += text
+                yield ("text", text)
+                exact = False
+                steps.close()
+                for ch in self.stream(base + said, max(1, limit - len(said)), temperature, top_k):
+                    if ch == "\n":
+                        return
+                    said += ch
+                    yield ("text", ch)
+                return
+            if quoting and self.EXACT_QUOTE:
                 rest = self.quote_rest(said, text)
                 if rest is not None:
                     # blip has started quoting the result: finish the quote exactly. A model this small
                     # tends to skip or repeat words when it retypes a long real sentence.
                     yield ("text", rest)
                     return
-            if said.endswith(text):
-                return  # the whole result has been repeated: anything after it is a loop
+                if said.endswith(text):
+                    return  # the whole result has been repeated: anything after it is a loop
 
     @staticmethod
     def quote_rest(said, text, lead=8):

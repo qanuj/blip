@@ -1,6 +1,18 @@
 # blip
 A Smallest blip in the timeline — a tiny character-level GPT that starts at ~1K parameters and grows 1000x at a time.
 
+## Models
+
+| name | checkpoint | params | what it does |
+|------|------------|--------|--------------|
+| **Spark** | `ckpt_1k.pt` | 896 | continues text, the first flicker |
+| **Ping** | `ckpt_chat.pt` (v1.0) | 842K | first chat replies |
+| **Chirp** | `ckpt_chat_v1.1.pt` | 957K | friendly chat, remembers your name and hobby |
+| **Sonar** | `ckpt_chat_v1.2.pt` | 958K | adds math and web search: sends a query out, answers from what comes back |
+| **Relay** | `ckpt_chat_v1.3.pt` | 2.77M | hands work to tools: a calculator for sums of any size, a clock, and web search with follow-ups |
+
+Next on the ladder: **Pulse** (1M preset) and **Beacon** (1B). Names live in `MODEL_NAMES` in `chat.py`; the chat page shows them in the model picker, and `/model sonar` works.
+
 ## Setup
 
 ```bash
@@ -16,6 +28,60 @@ Python 3.12 + `torch==2.12.1` (pinned to the build already in the local uv cache
 .venv/bin/python train.py --preset 1k                                # 896 params, ~5s on CPU
 .venv/bin/python sample.py --ckpt ckpt_1k.pt --prompt "the cat "     # generate text
 ```
+
+## Chat model v1.3 (tools: calculator, clock, search follow-ups)
+
+```bash
+.venv/bin/python data/make_chat.py                # 80,000 dialogues: chat + calc + clock + search
+.venv/bin/python train.py --preset chat-v1.3 --chat --data data/chat.txt --minutes 25 --steps 100000 --batch 48 --lr 2e-3 --out ckpt_chat_v1.3.pt
+.venv/bin/python eval_chat.py                     # defaults to ckpt_chat_v1.3.pt
+```
+
+v1.2 could only add and subtract up to 99, and only by working the columns out itself. A model this small can't do bigger arithmetic reliably, so v1.3 doesn't try: it turns the question into an expression and lets a calculator answer, the same way it already used search.
+
+```
+user: i had 426 cookies and used 166. how many are left?
+blip: calc: 426 - 166
+result: 260
+blip: 426 - 166 = 260. you have 260 cookies left.
+user: and minus 31?
+blip: calc: 260 - 31
+result: 229
+blip: 260 - 31 = 229.
+```
+
+- **Calculator** (`blip/tools.py`): + − × ÷, %, "15% of 200", squares, decimals, negatives, brackets and chains like "2 + 3 + 4". Expressions are parsed with Python's `ast` and only numbers and arithmetic are allowed; nothing reaches `eval()`. Results over 10^15 and huge powers are refused. Word problems ("12 apples, ate 5", "3 boxes of 24", "share 40 between 8", "one pen costs 12") become an expression, and the answer names the thing counted. "and minus 20?", "double it", "divide that by 4" work on the last answer.
+- **Clock**: "what time is it?", "what's the date?" → `clock: now`, answered with the computer's local time. v1.2 said it couldn't know.
+- **Search follow-ups**: "what's the capital of france?" then "and of japan?" searches `capital of japan`; "who is marie curie?" then "when was she born?" searches `marie curie born`. The query may now use words from your last three messages and from earlier queries, never from blip's answers. Older `search:`/`calc:` lines stay in the prompt (only their long `result:` lines are dropped) so the model can see what the last topic was.
+- **Fewer wrong turns**: "write a poem", "translate hello", "write an email to my boss" get an honest "i can't do that yet, but i can chat, do sums or look things up" instead of a search; "tell me about yourself" gets a real answer; random letters get "i didn't catch that" instead of a joke.
+- **Bigger network**: 6 layers, 6 heads, 192-dim, 512-char context (2,767,488 params, vocab 52 with `% ( )`), trained for 25 minutes on the Mac (5,379 steps). The 10-minute / 1M budget of v1.1–v1.2 was too tight to add the tools without losing chat quality.
+- Chat page: calc and clock steps show above the answer ("Calculated 345 x 27 = 9315", "Checked the clock"), like searches. Saved chats and exports keep the tool lines. Older models still work as before.
+
+### Results
+
+`eval_chat.py`, temperature 0.5. v1.2 numbers are from its own eval (v1.2 had no calculator, so its math rows are "refuses" or wrong).
+
+| test | v1.2 | v1.3 |
+|------|------|------|
+| 1–2 digit + − ×, times tables | 40/40, 39/40 | 40/40 |
+| 3–5 digit + and − | refuses (>99) | 40/40 |
+| multi-digit × and ÷ | refuses / wrong (23 x 17 = 147) | 40/40 |
+| %, decimals, negatives, 3 numbers | garbled | 39/40 → 40/40 after the fix below |
+| word problems (apples, boxes, prices) | answers with a mood reply | 30/30 |
+| follow-up on the last answer ("and minus 20?") | garbled | 20/20 |
+| uses the clock for time / date | – | 8/8 |
+| follow-up search keeps the topic ("and of japan?", "when was he born?") | searched "and of japan", "he born" | 20/20 |
+| poem / translate / email / about-me / gibberish wrongly use a tool | poem and about-me searched | 0/12 |
+| copies 30 unseen names | 60/60 | 60/60 |
+| misspelled words in ~360 replies | 4 | 10 (mostly made-up names inside a search-style reply) |
+| fixed probes | 21/21 | 21/21 |
+| off-script wording | 20/26 | 19/26 |
+| name recall after 3–5 turns | 37/48 | **45/48** |
+| long chat: name / hobby after 12–20 turns | 19/20, 18/20 | 17/20, 18/20 |
+
+The one math miss was blip retyping the calculator's 315 as "33". Now, for calc answers, as soon as blip writes `= ` the server writes the calculator's number and lets blip finish the sentence, the same idea as quote completion for search. With that, 35% of 900, 22 / 7 (3.1429) and 1234567 x 89 come out exact.
+
+Still weak: it sometimes answers sad news cheerfully ("my flight got cancelled" → "yay!") or searches a feeling ("work was exhausting today"); two questions in one message only get the first answered; "why is the sky blue?" searches "the sky blue" (works, but loses the "why").
 
 ## Chat model v1.2 (simple math + web search)
 
