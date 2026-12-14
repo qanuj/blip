@@ -6,159 +6,265 @@
 <title>blip chat</title>
 <style>
   :root {
-    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1c1a; --muted: #77746c; --line: #e3e0d8;
-    --accent: #2f5d50; --accent-ink: #ffffff; --you: #ebe8df; --warn: #9a5b13; --sel: #e6efe9;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1c1a; --muted: #6f6c64; --line: #e3e0d8; --line-2: #d3cfc4;
+    --accent: #2f5d50; --accent-hover: #264d42; --accent-ink: #ffffff; --you: #ebe8df; --warn: #9a5b13; --sel: #e6efe9;
+    --tint: #eef3f0; --shadow: 0 8px 28px rgba(29, 28, 26, .12), 0 1px 3px rgba(29, 28, 26, .08);
     --mono: ui-monospace, "SF Mono", Menlo, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    --ease: cubic-bezier(.16, 1, .3, 1);
+    color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #8f8c84; --line: #2e2d2a;
-            --accent: #7fb8a4; --accent-ink: #10201b; --you: #262522; --warn: #e0a55c; --sel: #24302b; }
+    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a978f; --line: #2e2d2a; --line-2: #3c3a36;
+            --accent: #7fb8a4; --accent-hover: #95c8b6; --accent-ink: #10201b; --you: #2a2926; --warn: #e0a55c;
+            --sel: #24302b; --tint: #1f2724; --shadow: 0 10px 30px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .3); }
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans);
-         display: grid; grid-template-columns: 250px 1fr; }
-  body.no-side { grid-template-columns: 0 1fr; }
+  body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--sans);
+         display: grid; grid-template-columns: 256px minmax(0, 1fr); caret-color: var(--accent);
+         scrollbar-color: var(--line-2) transparent; -webkit-font-smoothing: antialiased; }
+  ::selection { background: var(--accent); color: var(--accent-ink); }
+  body.no-side { grid-template-columns: 0 minmax(0, 1fr); }
   body.no-side aside { visibility: hidden; }
   .col { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; height: 100vh; }
+  svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75;
+          stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  svg.i.sm { width: 15px; height: 15px; }
+
+  /* buttons */
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 0 16px; cursor: pointer;
+           background: var(--accent); color: var(--accent-ink); height: 40px; display: inline-flex;
+           align-items: center; justify-content: center; gap: 6px; transition: background .15s, border-color .15s, color .15s; }
+  button:hover { background: var(--accent-hover); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); height: 34px;
+                 padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 9px; }
+  button.ghost:hover { border-color: var(--line-2); background: var(--bg); }
+  button.icon { background: transparent; color: var(--muted); height: 32px; width: 32px; padding: 0; border-radius: 8px; }
+  button.icon:hover { color: var(--ink); background: var(--line); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  textarea:focus-visible { outline: none; }
 
   /* sidebar */
   aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column;
           min-width: 0; height: 100vh; overflow: hidden; }
-  .side-top { padding: 12px; border-bottom: 1px solid var(--line); }
-  .side-top button { width: 100%; }
-  #list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
-  .sess { display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 6px 6px 6px 10px; cursor: pointer; }
+  .side-top { padding: 12px; display: flex; gap: 8px; align-items: center; }
+  .side-top .ghost { flex: 1; justify-content: flex-start; height: 36px; }
+  #list { flex: 1; overflow-y: auto; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 1px; }
+  .sess { display: flex; align-items: center; gap: 2px; border-radius: 8px; padding: 7px 4px 7px 10px; cursor: pointer;
+          transition: background .12s; }
   .sess:hover { background: var(--bg); }
   .sess.on { background: var(--sel); }
   .sess .t { flex: 1; min-width: 0; }
   .sess .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
-  .sess .sub { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sess .ic { visibility: hidden; background: none; color: var(--muted); border: 0; height: 24px; width: 24px;
-              padding: 0; border-radius: 6px; font-size: 13px; font-weight: 400; }
-  .sess:hover .ic, .sess.on .ic { visibility: visible; }
-  .sess .ic:hover { color: var(--ink); background: var(--line); }
+  .sess .sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+               font-variant-numeric: tabular-nums; }
+  .sess .icon { height: 26px; width: 26px; opacity: 0; }
+  .sess:hover .icon, .sess.on .icon, .sess .icon:focus-visible { opacity: 1; }
   .sess input { width: 100%; font: 14px var(--sans); color: var(--ink); background: var(--bg);
-                border: 1px solid var(--accent); border-radius: 6px; padding: 2px 6px; }
-  .side-foot { padding: 10px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-  .side-foot a { color: var(--accent); cursor: pointer; text-decoration: none; }
+                border: 1px solid var(--accent); border-radius: 6px; padding: 2px 6px; outline: none; }
+  .side-foot { padding: 10px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
+               display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .link { background: none; border: 0; height: auto; padding: 0; color: var(--accent); font: inherit; font-weight: 500; }
+  .link:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
 
-  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px;
-           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-  .brand { font-weight: 650; letter-spacing: -0.01em; }
+  /* header */
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; min-height: 56px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  .brand { font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
   .brand span { color: var(--muted); font-weight: 400; }
-  select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
-           border-radius: 8px; padding: 4px 8px; }
-  .stats { font: 12px var(--mono); color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  select { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+           border-radius: 9px; padding: 5px 8px; min-width: 0; }
+  select:hover { border-color: var(--line-2); }
+  .stats { font-size: 12.5px; color: var(--muted); display: flex; gap: 14px; white-space: nowrap; overflow: hidden;
+           font-variant-numeric: tabular-nums; }
   .stats b { color: var(--ink); font-weight: 600; }
+  @media (max-width: 1100px) { .stats span + span { display: none; } }
   .spacer { flex: 1; }
-  .controls { display: flex; gap: 16px; align-items: center; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
-  .controls label { display: flex; gap: 6px; align-items: center; }
-  .controls input[type=range] { width: 90px; accent-color: var(--accent); }
-  .controls output { font-family: var(--mono); color: var(--ink); min-width: 2.6em; }
-  .controls input[type=number] { width: 64px; font: inherit; color: var(--ink); background: var(--bg);
-           border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 
-  main { overflow-y: auto; padding: 24px 20px; }
-  .thread { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-  .empty { color: var(--muted); max-width: 520px; margin: 8vh auto 0; text-align: center; }
-  .empty h2 { color: var(--ink); font-size: 18px; margin: 0 0 6px; font-weight: 600; }
-  .chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
-  .chip { font: 13px var(--mono); border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-          border-radius: 999px; padding: 4px 12px; cursor: pointer; height: auto; font-weight: 400; }
-  .chip:hover { border-color: var(--accent); }
+  /* tuning popover */
+  .tune { position: relative; }
+  .tune > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px;
+                    border: 1px solid var(--line); border-radius: 9px; cursor: pointer; font-size: 13px; color: var(--muted);
+                    font-variant-numeric: tabular-nums; user-select: none; transition: border-color .15s, background .15s; }
+  .tune > summary::-webkit-details-marker { display: none; }
+  .tune > summary:hover, .tune[open] > summary { border-color: var(--line-2); color: var(--ink); background: var(--bg); }
+  .tune > summary b { color: var(--ink); font-weight: 600; }
+  .tune-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 6; width: 260px; background: var(--panel);
+                border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 14px;
+                display: grid; gap: 14px; transform-origin: top right; animation: pop .18s var(--ease); }
+  @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+  .field { display: grid; gap: 6px; font-size: 13px; }
+  .field > span { display: flex; justify-content: space-between; color: var(--ink); font-weight: 500; }
+  .field small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .field output { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 400; }
+  .field input[type=range] { width: 100%; accent-color: var(--accent); }
+  .field input[type=number] { width: 100%; font: inherit; color: var(--ink); background: var(--bg);
+                              border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .check { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent); margin: 0; }
 
-  .msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
-  .you { align-self: flex-end; background: var(--you); border-bottom-right-radius: 4px; }
-  .bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line);
-         border-bottom-left-radius: 4px; font-family: var(--mono); font-size: 14px; }
+  /* thread */
+  main { overflow-y: auto; padding: 28px 20px 40px; }
+  .thread { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .empty { color: var(--muted); max-width: 520px; margin: 7vh auto 0; text-align: center; text-wrap: pretty; }
+  .empty h2 { color: var(--ink); font-size: 20px; margin: 0 0 8px; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+  .chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 20px; }
+  .chip { font-size: 13.5px; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+          border-radius: 999px; padding: 0 14px; height: 34px; font-weight: 450; }
+  .chip:hover { border-color: var(--accent); background: var(--tint); }
+
+  .msg { max-width: 85%; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: var(--you); border-bottom-right-radius: 5px; }
+  .bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 5px;
+         position: relative; }
+  .bot.done { animation: settle .25s var(--ease); }
+  @keyframes settle { from { border-color: var(--accent); } }
   .bot .echo { color: var(--muted); }
-  .bot .cursor { display: inline-block; width: 7px; height: 1em; background: var(--accent);
-                 vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+  .bot .cursor { display: inline-block; width: 2px; height: 1.1em; background: var(--accent); margin-left: 1px;
+                 vertical-align: -3px; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
-  .meta { font: 11px var(--sans); color: var(--muted); margin-top: 6px; }
-  .tool { font: 12px/1.45 var(--sans); color: var(--muted); border-left: 2px solid var(--accent);
-          padding: 2px 0 2px 10px; margin-bottom: 8px; white-space: normal; }
-  .tool b { color: var(--ink); font-weight: 600; }
-  .tool a { color: var(--accent); }
+  .foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-height: 24px; white-space: normal; }
+  .meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; flex: 1; }
+  .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+  .bot:hover .acts, .bot:focus-within .acts { opacity: 1; }
+  .acts .icon { height: 26px; width: 26px; }
   .warn { color: var(--warn); }
 
-  footer { padding: 12px 20px 18px; border-top: 1px solid var(--line); background: var(--panel); }
-  form { max-width: 760px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; position: relative; }
-  textarea { flex: 1; resize: none; font: 15px var(--mono); color: var(--ink); background: var(--bg);
-             border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-height: 44px; max-height: 160px; }
-  textarea:focus, select:focus, input:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 10px 18px; cursor: pointer;
-           background: var(--accent); color: var(--accent-ink); height: 44px; }
-  button.stop { background: var(--ink); color: var(--bg); }
-  button:disabled { opacity: .5; cursor: default; }
-  .sys { align-self: stretch; border: 1px dashed var(--line); border-radius: 12px; padding: 10px 14px;
-         font: 13px/1.5 var(--mono); color: var(--muted); }
-  .sys b { font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
-           display: block; margin-bottom: 2px; }
-  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); height: 32px;
-                 padding: 0 12px; font-size: 13px; border-radius: 8px; }
-  button.ghost:hover { border-color: var(--accent); }
-  [hidden] { display: none !important; }
-  .hint { max-width: 760px; margin: 6px auto 0; font-size: 12px; color: var(--muted); }
+  /* search step */
+  .tool { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted);
+          white-space: normal; margin: -2px 0 8px; }
+  .tool .q { color: var(--ink); font-weight: 500; }
+  .tool .src { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none;
+               border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px 1px 9px; }
+  .tool .src:hover { border-color: var(--accent); background: var(--tint); }
+  .tool.busy .q::after { content: ""; display: inline-block; width: 1.2em; text-align: left;
+                         animation: dots 1.2s steps(4) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  .tool.none { color: var(--warn); }
+  .tool details { flex-basis: 100%; }
+  .tool summary { cursor: pointer; width: fit-content; }
+  .tool summary:hover { color: var(--ink); }
+  .tool blockquote { margin: 6px 0 0; padding: 8px 10px; background: var(--tint); border-radius: 8px; color: var(--ink); }
+
+  .sys { align-self: stretch; border: 1px dashed var(--line-2); border-radius: 12px; padding: 10px 14px;
+         font-size: 13.5px; color: var(--muted); display: flex; gap: 10px; align-items: baseline; }
+  .sys b { font-weight: 600; font-size: 12px; color: var(--accent); white-space: nowrap; }
+
+  /* composer */
+  footer { padding: 10px 20px 14px; background: linear-gradient(transparent, var(--bg) 30%); }
+  form { max-width: 760px; margin: 0 auto; position: relative; background: var(--panel); border: 1px solid var(--line);
+         border-radius: 16px; padding: 8px; display: grid; grid-template-columns: 1fr auto; gap: 6px;
+         box-shadow: 0 2px 10px rgba(29, 28, 26, .05); transition: border-color .15s, box-shadow .15s; }
+  form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint); }
+  textarea { grid-column: 1 / -1; resize: none; font: 15px/1.5 var(--sans); color: var(--ink); background: transparent;
+             border: 0; padding: 6px 8px 2px; min-height: 32px; max-height: 180px; }
+  textarea::placeholder { color: var(--muted); }
+  .bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px;
+            border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); cursor: pointer; user-select: none;
+            transition: border-color .15s, background .15s, color .15s; }
+  .toggle input { position: absolute; opacity: 0; pointer-events: none; }
+  .toggle:hover { border-color: var(--line-2); color: var(--ink); }
+  .toggle:has(input:checked) { background: var(--tint); border-color: var(--accent); color: var(--accent); }
+  .toggle:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #send { height: 34px; width: 34px; padding: 0; border-radius: 10px; align-self: end; }
+  #send.stop { background: var(--ink); color: var(--bg); }
+  .hint { max-width: 760px; margin: 8px auto 0; font-size: 11.5px; color: var(--muted); text-align: center; }
   kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
-        padding: 0 4px; background: var(--bg); color: var(--ink); white-space: nowrap; }
+        padding: 0 4px; background: var(--panel); color: var(--ink); white-space: nowrap; }
+  [hidden] { display: none !important; }
 
   /* slash command menu */
-  #cmdMenu { position: absolute; left: 0; right: 80px; bottom: calc(100% + 6px); background: var(--panel);
-             border: 1px solid var(--line); border-radius: 10px; padding: 4px; box-shadow: 0 6px 24px rgba(0,0,0,.12);
+  #cmdMenu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 12px; padding: 4px; box-shadow: var(--shadow);
              max-height: 280px; overflow-y: auto; z-index: 5; }
-  .cmd { display: flex; gap: 10px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; align-items: baseline; }
+  .cmd { display: flex; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; align-items: baseline; }
   .cmd.on { background: var(--sel); }
   .cmd code { font: 13px var(--mono); color: var(--ink); white-space: nowrap; }
   .cmd code i { color: var(--muted); font-style: normal; }
   .cmd span { color: var(--muted); }
 
-  #toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: var(--ink); color: var(--bg);
-           font-size: 13px; padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 10; }
-  #toast.show { opacity: 1; }
+  #toast { position: fixed; left: 50%; bottom: 148px; transform: translate(-50%, 6px); background: var(--ink); color: var(--bg);
+           font-size: 13px; padding: 8px 14px; border-radius: 9px; opacity: 0; box-shadow: var(--shadow);
+           transition: opacity .2s, transform .25s var(--ease); pointer-events: none; z-index: 10; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast.act { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 14px; }
+  #toast:not(.show) { pointer-events: none; }
+  #toast button { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13px; background: transparent;
+                  color: var(--bg); font-weight: 650; border: 1px solid color-mix(in srgb, var(--bg) 30%, transparent); }
+  #toast button:hover { background: color-mix(in srgb, var(--bg) 14%, transparent); }
 
-  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink);
-           padding: 20px 24px; max-width: 560px; width: calc(100% - 40px); }
+  dialog { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink);
+           padding: 20px 24px; max-width: 560px; width: calc(100% - 40px); box-shadow: var(--shadow); }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   dialog h3 { margin: 0 0 8px; font-size: 15px; }
-  dialog h3 + table { margin-bottom: 16px; }
+  dialog h3 + table { margin-bottom: 18px; }
   dialog table { width: 100%; border-collapse: collapse; font-size: 13px; }
   dialog td { padding: 4px 0; vertical-align: top; }
   dialog td:first-child { width: 42%; padding-right: 12px; }
   dialog td code { font: 13px var(--mono); }
   dialog .close { float: right; }
 
+  #scrim { display: none; }
   @media (max-width: 720px) {
-    body { grid-template-columns: 1fr; }
-    aside { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 8; box-shadow: 0 0 30px rgba(0,0,0,.2); }
-    body.no-side { grid-template-columns: 1fr; }
+    body, body.no-side { grid-template-columns: minmax(0, 1fr); }
+    aside { position: fixed; inset: 0 auto 0 0; width: 280px; z-index: 8; box-shadow: var(--shadow); }
+    body:not(.no-side) #scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 7; }
+    header { gap: 8px; padding: 8px 10px; }
+    .stats, .brand span { display: none; }
+    main { padding: 18px 12px 28px; }
+    .msg { max-width: 92%; }
+    footer { padding: 8px 10px 10px; }
+    .hint { display: none; }
+    .acts { opacity: 1; }
   }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-side" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5h4l10-10a2.1 2.1 0 0 0-4-4l-10 10z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M19.5 19.5l-4-4"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M10 6H6.5a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2H16a2 2 0 0 0 2-2V14M13.5 4.5h6v6M19.5 4.5L11 13"/></symbol>
+</svg>
 <aside id="side" aria-label="Chats">
-  <div class="side-top"><button type="button" class="ghost" id="newChat" title="New chat">+ New chat</button></div>
+  <div class="side-top">
+    <button type="button" class="ghost" id="newChat" title="New chat"><svg class="i sm"><use href="#i-plus"/></svg>New chat</button>
+  </div>
   <div id="list" role="list"></div>
-  <div class="side-foot">Saved in this browser · <a id="helpLink">shortcuts &amp; commands</a></div>
+  <div class="side-foot"><span>Saved in this browser</span><button type="button" class="link" id="helpLink">Shortcuts</button></div>
 </aside>
+<div id="scrim"></div>
 
 <div class="col">
 <header>
-  <button type="button" class="ghost" id="toggleSide" title="Show or hide chats" aria-label="Show or hide chats">☰</button>
+  <button type="button" class="icon" id="toggleSide" title="Show or hide chats" aria-label="Show or hide chats"><svg class="i"><use href="#i-side"/></svg></button>
   <div class="brand">blip <span>chat</span></div>
   <select id="model" aria-label="Model checkpoint"></select>
   <div class="stats" id="stats"></div>
   <div class="spacer"></div>
-  <div class="controls">
-    <label title="Higher = more random">temp
-      <input type="range" id="temp" min="0.1" max="1.5" step="0.05" value="0.8">
-      <output id="tempOut">0.80</output></label>
-    <label>max chars <input type="number" id="tokens" min="1" max="2000" value="200"></label>
-    <label title="Let blip look things up on the web" id="searchWrap"><input type="checkbox" id="searchOn" checked> web search</label>
-    <label title="Stop when the model ends a line" id="stopNlWrap"><input type="checkbox" id="stopNl" checked> one line</label>
-  </div>
+  <details class="tune" id="tune">
+    <summary title="Sampling settings"><svg class="i sm"><use href="#i-sliders"/></svg>temp <b id="tempBadge">0.80</b></summary>
+    <div class="tune-panel">
+      <label class="field"><span>Temperature <output id="tempOut">0.80</output></span>
+        <input type="range" id="temp" min="0.1" max="1.5" step="0.05" value="0.8">
+        <small>Lower is steadier, higher is more random. ⌥[ and ⌥] nudge it.</small></label>
+      <label class="field"><span>Max reply length</span>
+        <input type="number" id="tokens" min="1" max="2000" value="200"><small>In characters.</small></label>
+      <label class="check" id="stopNlWrap"><input type="checkbox" id="stopNl" checked> Stop at the end of a line</label>
+    </div>
+  </details>
 </header>
 
 <main id="scroll">
@@ -168,8 +274,11 @@
 <footer>
   <form id="form">
     <div id="cmdMenu" role="listbox" hidden></div>
-    <textarea id="input" rows="1" placeholder="the cat " autocomplete="off" spellcheck="false"></textarea>
-    <button id="send" type="submit">Send</button>
+    <textarea id="input" rows="1" placeholder="the cat " autocomplete="off" spellcheck="false" aria-label="Message"></textarea>
+    <div class="bar">
+      <label class="toggle" title="Let blip look things up on the web" id="searchWrap"><input type="checkbox" id="searchOn" checked><svg class="i sm"><use href="#i-search"/></svg>Web search</label>
+    </div>
+    <button id="send" type="submit" aria-label="Send" title="Send (Enter)"><svg class="i"><use href="#i-up"/></svg></button>
   </form>
   <div class="hint" id="hint"></div>
 </footer>
@@ -193,6 +302,12 @@ let models = [], current = null, controller = null;
 let sessions = [], session = null;
 
 const fmt = n => n.toLocaleString();
+const icon = (name, cls = "i sm") => `<svg class="${cls}"><use href="#i-${name}"/></svg>`;
+function iconButton(name, label, title) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "icon";
+  b.innerHTML = icon(name); b.setAttribute("aria-label", label); b.title = title || label;
+  return b;
+}
 const isChat = () => !!(current && current.system_prompt);
 
 const MODES = {
@@ -260,17 +375,29 @@ function renameSession(s, title) {
   renderList(); save();
 }
 
+// no "are you sure?": delete now, offer Undo for a few seconds
 function deleteSession(s) {
   if (!s) return;
-  if (s.items.length && !confirm(`Delete "${titleOf(s)}"? This cannot be undone.`)) return;
-  const i = sessions.indexOf(s);
+  const i = sessions.indexOf(s), wasOpen = s === session;
   sessions.splice(i, 1);
-  if (s === session) {
+  if (wasOpen) {
     session = null;
     const next = sessions[Math.min(i, sessions.length - 1)];
     next ? openSession(next) : newSession(current?.name);
   } else { renderList(); save(); }
-  toast("chat deleted");
+  if (!s.items.length) return;  // nothing worth getting back
+  toast(`Deleted “${titleOf(s)}”`, { label: "Undo", run: () => {
+    if (session && !session.items.length && session !== s) sessions.splice(sessions.indexOf(session), 1);  // drop the blank stand-in
+    sessions.splice(Math.min(i, sessions.length), 0, s);
+    wasOpen ? openSession(s) : (renderList(), save());
+  } });
+}
+
+function clearSession() {
+  const s = session, items = s.items;
+  if (!items.length) return toast("this chat is already empty");
+  s.items = []; save(); render(); renderList();
+  toast("Chat cleared", { label: "Undo", run: () => { s.items = items; save(); if (session === s) render(); renderList(); } });
 }
 
 function moveSession(step) {
@@ -322,11 +449,9 @@ function renderList() {
     const n = s.items.filter(i => i.who === "you").length;
     sub.textContent = `${s.model.replace(/^ckpt_|\.pt$/g, "")} · ${n} msg${n === 1 ? "" : "s"} · ${ago(s.updated)}`;
     t.append(name, sub);
-    const ren = document.createElement("button"); ren.className = "ic"; ren.type = "button";
-    ren.textContent = "✎"; ren.title = `Rename (${ALT}R)`; ren.setAttribute("aria-label", "Rename chat");
+    const ren = iconButton("pencil", "Rename chat", `Rename (${ALT}R)`);
     ren.onclick = e => { e.stopPropagation(); if (s !== session) openSession(s); startRename(s); };
-    const del = document.createElement("button"); del.className = "ic"; del.type = "button";
-    del.textContent = "✕"; del.title = `Delete (${ALT}⇧⌫)`; del.setAttribute("aria-label", "Delete chat");
+    const del = iconButton("x", "Delete chat", `Delete (${ALT}⇧⌫)`);
     del.onclick = e => { e.stopPropagation(); deleteSession(s); };
     row.append(t, ren, del);
     row.onclick = () => { if (s !== session) openSession(s); $("input").focus(); };
@@ -371,7 +496,7 @@ function setSearch(on) {
 function setTemp(v) {
   v = Math.min(1.5, Math.max(0.1, v));
   $("temp").value = v;
-  $("tempOut").textContent = (+$("temp").value).toFixed(2);
+  $("tempOut").textContent = $("tempBadge").textContent = (+$("temp").value).toFixed(2);
 }
 
 /* ---------- thread ---------- */
@@ -382,6 +507,7 @@ function render() {
   if (isChat()) {
     const sys = document.createElement("div"); sys.className = "sys";
     sys.innerHTML = "<b>System prompt</b>";
+    sys.title = "Every reply in this chat starts from this instruction";
     sys.append(current.system_prompt);
     t.appendChild(sys);
   }
@@ -412,18 +538,61 @@ function add(cls, text) {
   return el;
 }
 
+const NO_RESULT = new Set(["nothing found.", "search is off."]);
+const host = url => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+// one compact line: what was searched and where the answer came from; the passage itself folds away,
+// since blip's reply repeats it
 function toolEl(it) {
   const d = document.createElement("div"); d.className = "tool";
-  const b = document.createElement("b"); b.textContent = "searched: ";
-  d.append(b, it.search.q);
-  if (it.search.result != null) {
-    d.append(document.createElement("br"), it.search.result + " ");
+  const r = it.search.result;
+  d.innerHTML = icon("search");
+  const label = document.createElement("span");
+  label.textContent = r == null ? "Searching " : NO_RESULT.has(r) ? (r === "search is off." ? "Search is off · " : "No results for ") : "Searched ";
+  const q = document.createElement("span"); q.className = "q"; q.textContent = `“${it.search.q}”`;
+  d.append(label, q);
+  if (r == null) d.classList.add("busy");
+  else if (NO_RESULT.has(r)) d.classList.add("none");
+  else {
     if (/^https?:\/\//.test(it.search.url || "")) {
-      const a = document.createElement("a"); a.href = it.search.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.textContent = "source"; d.append(a);
+      const a = document.createElement("a"); a.className = "src"; a.href = it.search.url;
+      a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = it.search.url;
+      a.textContent = host(it.search.url) || "source"; a.insertAdjacentHTML("beforeend", icon("out"));
+      d.append(a);
     }
-  } else d.append(" …");
+    if (r.trim() !== (it.text || "").trim()) {  // only worth showing when the reply didn't quote it
+      const det = document.createElement("details");
+      const sum = document.createElement("summary"); sum.textContent = "What blip found";
+      const bq = document.createElement("blockquote"); bq.textContent = r;
+      det.append(sum, bq); d.append(det);
+    }
+  }
   return d;
+}
+
+function isLastBot(it) { return session && session.items[session.items.length - 1] === it; }
+
+function setFoot(bot, it) {
+  bot.querySelector(".foot")?.remove();
+  const foot = document.createElement("div"); foot.className = "foot";
+  const meta = document.createElement("div"); meta.className = "meta"; meta.textContent = it.meta || "";
+  if (it.warn) { const w = document.createElement("span"); w.className = "warn"; w.textContent = it.warn; meta.append(w); }
+  const acts = document.createElement("div"); acts.className = "acts";
+  if (it.text) {
+    const copy = iconButton("copy", "Copy reply");
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText((it.echo || "") + it.text); } catch { return toast("couldn't copy"); }
+      copy.innerHTML = icon("check"); toast("copied");
+      setTimeout(() => copy.innerHTML = icon("copy"), 1400);
+    };
+    acts.append(copy);
+  }
+  if (isLastBot(it)) {
+    const again = iconButton("retry", "Retry", `Retry (${ALT}⇧R)`);
+    again.onclick = retry; acts.append(again);
+  }
+  foot.append(meta, acts);
+  bot.append(foot);
 }
 
 function botEl(it) {
@@ -432,11 +601,8 @@ function botEl(it) {
   if (it.echo) { const e = document.createElement("span"); e.className = "echo"; e.textContent = it.echo; bot.append(e); }
   const out = document.createElement("span"); out.textContent = it.text || "";
   bot.append(out);
-  const meta = document.createElement("div"); meta.className = "meta";
-  if (it.meta) meta.textContent = it.meta;
-  if (it.warn) { const w = document.createElement("span"); w.className = "warn"; w.textContent = it.warn; meta.append(w); }
-  if (it.meta || it.warn) bot.append(meta);
-  return { bot, out, meta };
+  if (it.meta || it.warn) setFoot(bot, it);
+  return { bot, out };
 }
 
 function unknownChars(text) {
@@ -462,8 +628,10 @@ function historyOf(items) {
 
 function setBusy(busy) {
   const b = $("send");
-  b.textContent = busy ? "Stop" : "Send";
+  b.innerHTML = icon(busy ? "stop" : "up", "i");
   b.className = busy ? "stop" : "";
+  b.setAttribute("aria-label", busy ? "Stop" : "Send");
+  b.title = busy ? "Stop (Esc)" : "Send (Enter)";
   $("input").disabled = busy;
 }
 
@@ -538,9 +706,11 @@ async function send(prompt) {
   it.meta = `${it.text.length} chars · ${((performance.now() - t0) / 1000).toFixed(2)}s · temp ${temp.toFixed(2)}` +
     (dropped ? ` · ${dropped} older turn${dropped > 1 ? "s" : ""} out of view` : "") + (note ? ` · ${note}` : "");
   if (bad.length) it.warn = ` · ignored unknown: ${bad.map(c => JSON.stringify(c)).join(" ")}`;
-  const meta = document.createElement("div"); meta.className = "meta"; meta.textContent = it.meta;
-  if (it.warn) { const w = document.createElement("span"); w.className = "warn"; w.textContent = it.warn; meta.append(w); }
-  bot.appendChild(meta);
+  const tool = bot.querySelector(".tool");
+  if (tool && it.search) tool.replaceWith(toolEl(it));  // reply known now: fold the passage if it was quoted
+  document.querySelectorAll(".bot .acts .icon[aria-label=Retry]").forEach(x => x.remove());
+  setFoot(bot, it);
+  bot.classList.add("done");
   s.updated = Date.now();
   save(); renderList();
   controller = null;
@@ -578,10 +748,25 @@ function exportChat() {
 }
 
 /* ---------- toast + help ---------- */
-let toastTimer;
-function toast(msg) {
-  const t = $("toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+let toastTimer, toastAction = null;
+function hideToast() { $("toast").classList.remove("show"); toastAction = null; }
+// toast(msg) informs; toast(msg, {label, run}) offers one action (Undo) for 6 s, paused while hovered
+function toast(msg, action) {
+  const t = $("toast");
+  t.replaceChildren(msg);
+  toastAction = action || null;
+  if (action) {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = action.label;
+    b.title = `${action.label} (${MAC ? "⌘" : "Ctrl+"}Z)`;
+    b.onclick = () => { const a = toastAction; hideToast(); a?.run(); $("input").focus(); };
+    t.append(b);
+  }
+  t.classList.toggle("act", !!action);
+  t.classList.add("show");
+  const ms = action ? 6000 : 2200;
+  clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, ms);
+  t.onmouseenter = () => clearTimeout(toastTimer);
+  t.onmouseleave = () => { clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 2500); };
 }
 
 const KEYS = [
@@ -613,7 +798,7 @@ const COMMANDS = [
   { name: "new", args: "[name]", help: "start a new chat", run: a => newSession(current.name, a) },
   { name: "rename", args: "<name>", help: "rename this chat", run: a => a ? (renameSession(session, a), toast("renamed")) : startRename(session) },
   { name: "delete", help: "delete this chat", run: () => deleteSession(session) },
-  { name: "clear", help: "remove all messages in this chat", run: () => { session.items = []; save(); render(); renderList(); } },
+  { name: "clear", help: "remove all messages in this chat", run: clearSession },
   { name: "retry", help: "redo blip's last reply", run: retry },
   { name: "temp", args: "<0.1-1.5>", help: "set temperature", run: a => {
       if (isNaN(parseFloat(a))) return toast("usage: /temp 0.5");
@@ -712,9 +897,13 @@ const typing = el => el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT"
   (el.tagName === "INPUT" && !["range", "checkbox"].includes(el.type)));
 
 document.addEventListener("keydown", e => {
-  if ($("help").open) return;  // dialog handles Esc itself
+  if ($("help").open || (e.key === "Escape" && $("tune").open)) return;  // they handle Esc themselves
   const mod = MAC ? e.metaKey : e.ctrlKey;
   if (mod && e.key === "/") { e.preventDefault(); showHelp(); return; }
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && toastAction &&
+      !(typing(document.activeElement) && document.activeElement.value)) {
+    e.preventDefault(); const a = toastAction; hideToast(); a.run(); return;
+  }
   if (e.key === "Escape" && controller) { e.preventDefault(); controller.abort(); return; }
   if (e.altKey && !e.metaKey && !e.ctrlKey) {
     const act = {
@@ -750,10 +939,15 @@ $("searchOn").checked = localStorage.getItem("blip.search") !== "0";
 $("searchOn").addEventListener("change", e => setSearch(e.target.checked));
 $("helpClose").addEventListener("click", () => $("help").close());
 $("help").addEventListener("close", () => $("input").focus());
-$("temp").addEventListener("input", e => $("tempOut").textContent = (+e.target.value).toFixed(2));
+$("temp").addEventListener("input", e => $("tempOut").textContent = $("tempBadge").textContent = (+e.target.value).toFixed(2));
+$("scrim").addEventListener("click", () => document.body.classList.add("no-side"));
+document.addEventListener("click", e => { if ($("tune").open && !$("tune").contains(e.target)) $("tune").open = false; });
+$("tune").addEventListener("keydown", e => { if (e.key === "Escape") { $("tune").open = false; $("tune").querySelector("summary").focus(); } });
+$("tune").querySelector("small").textContent = `Lower is steadier, higher is more random. ${ALT}[ and ${ALT}] nudge it.`;
+setBusy(false);
 
-$("hint").innerHTML = `<kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> new line · <kbd>/</kbd> commands · ` +
-  `<kbd>${ALT}N</kbd> new chat · <kbd>${ALT}↑↓</kbd> switch chat · <kbd>${MAC ? "⌘" : "Ctrl+"}/</kbd> all shortcuts`;
+$("hint").innerHTML = `<kbd>/</kbd> commands · <kbd>${ALT}N</kbd> new chat · <kbd>${ALT}↑↓</kbd> switch chat · ` +
+  `<kbd>${MAC ? "⌘" : "Ctrl+"}/</kbd> all shortcuts`;
 if (matchMedia("(max-width: 720px)").matches) document.body.classList.add("no-side");
 
 loadModels();

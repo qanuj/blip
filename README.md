@@ -149,6 +149,8 @@ Local web page to talk to any trained checkpoint (`*.pt` in the repo root), stre
 - **chat** (checkpoints trained with `--chat`; the newest one is picked by default, temperature 0.5): shows the system prompt, sends the whole conversation (the server keeps what fits plus your name and hobby turns, and the page notes how many older turns were left out)
 - **completion** (others, e.g. `ckpt_1k.pt`): type the start of a sentence, the model continues it; each message independent
 
+Page layout: chats on the left (rename, delete), model picker in the header, and temperature and max length under the **temp** button. The **Web search** toggle sits in the message box. A searched reply shows one line, *Searched "query"*, with a link to the source site. The found passage folds away when blip quoted it word for word. Hover a reply to copy it, or to retry the last one. On a phone the chat list slides over the page; tap outside it to close.
+
 - chat list on the left, saved in the browser (localStorage): new, switch, rename (✎, double-click, `/rename`), delete; each chat remembers its model
 - model picker + live stats (params, layers, context)
 - temperature slider, max chars, "one line" toggle (stop at end of line), Stop button
