@@ -5,3 +5,5 @@ data/chat.txt
 *.log
 .DS_Store
 .env
+.search_cache.json
+.search_cache.tmp

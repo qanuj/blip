@@ -6,17 +6,21 @@ returns one short passage, which goes back to the model as a `result:` line for 
 Providers (stdlib only), first one configured wins; Wikipedia is also the fallback when it finds nothing:
 - brave: Brave Search API, when BRAVE_API_KEY is set (environment or a git-ignored `.env` file).
 - google: Google Programmable Search, when GOOGLE_API_KEY and GOOGLE_CSE_ID are set.
+- duckduckgo: result snippets parsed from DuckDuckGo's lite HTML page. No key needed. The default.
 - wikipedia: Wikipedia search + page intros. No key needed.
+Set BLIP_SEARCH to one of these names to pick a provider by hand.
 """
 import html
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 # Wikimedia asks clients to identify themselves; set BLIP_SEARCH_UA to add your own contact or site.
 DEFAULT_UA = "blip-chat/0.2 (local demo)"
@@ -32,7 +36,43 @@ ALIASES = [(r"\b(usa|u\.s\.a\.?|u\.s\.|america)\b", "united states"), (r"\b(uk|u
            (r"\buae\b", "united arab emirates")]
 
 
+# question shapes search engines handle badly, rewritten to the words a good answer would contain
+REWRITES = [
+    (r"^(?:how far|what(?:'s| is) the distance) (?:is |from |between )?(.+?) (?:from|to|and) (.+?)$", r"distance from \1 to \2"),
+    (r"^who (?:invented|created|discovered) (?:the |a |an )?(.+)$", r"\1 inventor"),
+    (r"^who (?:founded|started) (?:the |a |an )?(.+)$", r"\1 founder"),
+    (r"^who (?:runs|leads|heads|is the ceo of|is ceo of) (?:the )?(.+)$", r"\1 ceo"),
+    (r"^who (?:owns) (?:the )?(.+)$", r"\1 owner"),
+    (r"^(?:can you |could you |please )?(?:check|look up|lookup|search for|search|google|find)(?: out| me)? (?:about |on )?(.+)$", r"\1"),
+]
+
+
+def rewrite(q):
+    for pat, rep in REWRITES:
+        q2 = re.sub(pat, rep, q)
+        if q2 != q:
+            return q2.strip()
+    return q
+
+
+GAPS = {"en.wikipedia.org": 1.0}  # polite minimum seconds between requests to a host
+_last = {}
+_host_lock = threading.Lock()
+
+
+def _space(url):
+    host = urllib.parse.urlparse(url).netloc
+    gap = GAPS.get(host)
+    if gap:
+        with _host_lock:
+            wait = _last.get(host, 0) + gap - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            _last[host] = time.time()
+
+
 def _get(url, headers=None):
+    _space(url)
     ua = os.environ.get("BLIP_SEARCH_UA", DEFAULT_UA)  # read per call: chat.py may load .env after import
     req = urllib.request.Request(url, headers={"User-Agent": ua, **(headers or {})})
     for attempt in range(2):
@@ -44,6 +84,53 @@ def _get(url, headers=None):
             if attempt or not 0 < wait <= 8:
                 raise
             time.sleep(wait)
+
+
+def _get_text(url):
+    ua = os.environ.get("BLIP_SEARCH_UA", DEFAULT_UA)
+    req = urllib.request.Request(url, headers={"User-Agent": ua})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+DDG_PAUSE = 120  # seconds to skip DuckDuckGo after it answers with a bot check
+DDG_GAP = 2.0  # at least this many seconds between DuckDuckGo requests, so quick questions don't trip its bot check
+_ddg_paused_until = 0.0
+_ddg_last = 0.0
+_ddg_lock = threading.Lock()
+
+
+def _duckduckgo(query, n=5):
+    """Snippets from DuckDuckGo's lite page. If DuckDuckGo answers with a bot check instead of
+    results, this returns nothing (and Wikipedia is used); it never tries to get past the check."""
+    global _ddg_paused_until, _ddg_last
+    if time.time() < _ddg_paused_until:
+        return []
+    with _ddg_lock:  # one request at a time, spaced out
+        wait = _ddg_last + DDG_GAP - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            page = _get_text("https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query}))
+        finally:
+            _ddg_last = time.time()
+    if "result-snippet" not in page:  # a bot check, not results: leave DuckDuckGo alone for a while
+        _ddg_paused_until = time.time() + DDG_PAUSE
+        return []
+    links = re.findall(r"<a[^>]*href=\"([^\"]+)\"[^>]*class='result-link'", page)
+    snippets = re.findall(r"<td class='result-snippet'>(.*?)</td>", page, re.S)
+    docs = []
+    for href, snip in zip(links, snippets):
+        target = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(href)).query).get("uddg", [""])[0]
+        if not target or "duckduckgo.com/y.js" in href:  # ads
+            continue
+        text = re.sub(r"\s+", " ", _strip_tags(snip)).strip()
+        if text.endswith(("...", "\u2026")):  # cut-off snippet: keep its complete sentences only
+            end = text.rfind(". ")
+            text = text[:end + 1] if end > 0 else text.rstrip(".\u2026 ")
+        if text:
+            docs.append((text, target))
+    return docs[:n]
 
 
 def _wikipedia(query, n=3):
@@ -79,11 +166,14 @@ def _google(query, n=3):
 
 
 def provider():
+    forced = os.environ.get("BLIP_SEARCH", "").lower()
+    if forced in ("brave", "google", "duckduckgo", "wikipedia"):
+        return forced
     if os.environ.get("BRAVE_API_KEY"):
         return "brave"
     if os.environ.get("GOOGLE_API_KEY") and os.environ.get("GOOGLE_CSE_ID"):
         return "google"
-    return "wikipedia"
+    return "duckduckgo"
 
 
 def clean(text, vocab):
@@ -126,6 +216,52 @@ def score(query, sent):
     return len(want & set(have)) + 1.5 * len(pairs & set(zip(have, have[1:])))
 
 
+def _norm(text):
+    text = text.lower()
+    for pat, rep in ALIASES:
+        text = re.sub(pat, rep, text)
+    return text
+
+
+def stems(text):
+    """Crude stems of content words, with short forms expanded: invented/inventor -> 'inven'."""
+    return {w[:5] for w in content(_norm(text))}
+
+
+# words that say what kind of fact is wanted, not what it is about
+INTENT = stems("distance far tall high long big old capital population people live inventor founder ceo owner "
+               "height area born age year when")
+
+
+# kinds of fact the rewrites ask for, and stems at least one of which a real answer uses
+NEEDS = {"inven": {"inven"}, "found": {"found", "co-fo"}, "ceo": {"ceo", "chief", "execu", "presi", "head", "leads"},
+         "owner": {"owner", "owned", "owns", "paren"}, "dista": {"dista", "km", "miles", "kilom", "away", "far"}}
+
+
+def relevant(query, passage, subject=None):
+    """Does the passage talk about what was asked? Catches results that merely share words.
+    - it names the subject ("india" in "capital of india"), and for "x of y" the x too;
+    - "y x" as a name ("usa capital", a mortgage firm) doesn't count as x of y;
+    - a rewritten question ("telephone inventor") needs its kind of fact (invented, inventor...);
+    - and it shares most of the topic words."""
+    have = stems(passage)
+    if subject:
+        if not stems(subject) <= have:
+            return False
+        head = re.match(r"^(.*?)\s+(?:of|in|for)\s+" + re.escape(subject) + "$", query)
+        if head:
+            x, y, text = _norm(head.group(1)).split()[-1], re.escape(_norm(subject)), _norm(passage)
+            if x[:5] not in have:
+                return False
+            if re.search(y + r"\s+" + re.escape(x), text) and not re.search(re.escape(x) + r"\b.{0,40}\b(of|in)\s+(the\s+)?" + y, text):
+                return False
+    for need, ok in NEEDS.items():
+        if need in stems(query) and not ok & have:
+            return False
+    topic = stems(query) - INTENT or stems(query)
+    return len(topic & have) >= -(-3 * len(topic) // 5)  # at least 60%, rounded up
+
+
 def shorten(sent, query):
     """Fit a long sentence into MAX_CHARS: keep its subject (first clause) and the clauses that match best."""
     if len(sent) <= MAX_CHARS:
@@ -146,8 +282,8 @@ def shorten(sent, query):
     return joined if joined and score(query, joined) >= score(query, plain) else plain
 
 
-def best_sentence(query, docs, vocab):
-    """Best-scoring passage; ties go to the earliest sentence of the earliest result."""
+def best_sentence(query, docs, vocab, subject=None):
+    """Best-scoring relevant passage; ties go to the earliest sentence of the earliest result."""
     best, best_score = None, 0.0
     for d, (text, url) in enumerate(docs):
         if "may refer to" in text[:200] or "may also refer to" in text[:200]:
@@ -158,6 +294,8 @@ def best_sentence(query, docs, vocab):
             if len(sent) < 12:
                 continue
             short = shorten(sent, query)
+            if not relevant(query, short, subject):
+                continue
             s = score(query, short) - 0.3 * d - 0.1 * k
             if s > best_score:
                 best, best_score = (short, url), s
@@ -170,36 +308,77 @@ def best_sentence(query, docs, vocab):
 def entity(query):
     """'capital of india' -> 'india': the thing the question is about, for a second lookup."""
     m = re.search(r"\b(?:of|in|for)\s+(.+)$", query)
-    return m.group(1).strip() if m else None
+    return m.group(1).strip() if m and not query.startswith("distance") else None
 
 
-_cache = {}
+CACHE_PATH = Path(os.environ.get("BLIP_SEARCH_CACHE", Path(__file__).resolve().parent.parent / ".search_cache.json"))
+CACHE_DAYS = 7
+_cache = {}  # (provider, query) -> result or None, this run
+_disk = None  # query -> {"at", ...result}: answers found in the last CACHE_DAYS, kept across restarts
+_disk_lock = threading.Lock()
+
+
+def _disk_cache():
+    global _disk
+    if _disk is None:
+        try:
+            _disk = json.loads(CACHE_PATH.read_text())
+        except (OSError, ValueError):
+            _disk = {}
+        cutoff = time.time() - CACHE_DAYS * 86400
+        _disk = {k: v for k, v in _disk.items() if v.get("at", 0) > cutoff}
+    return _disk
+
+
+def _remember(q, out):
+    with _disk_lock:
+        _disk_cache()[q] = {**out, "at": time.time()}
+        try:
+            tmp = CACHE_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(_disk, indent=0))
+            tmp.replace(CACHE_PATH)
+        except OSError:
+            pass  # a read-only folder just means no cache across restarts
 
 
 def search(query, vocab):
-    """Returns {"text", "url", "provider"} or None when nothing useful came back. Raises on network errors."""
+    """Returns {"text", "url", "provider"} or None when nothing relevant came back."""
     name = provider()
-    q = query.strip().lower()
+    q = re.sub(r"^(what|who|where)'?s\b", r"\1 is", query.strip().lower().rstrip("?!. "))
     for pat, rep in ALIASES:
         q = re.sub(pat, rep, q)
+    q = rewrite(q)
     key = (name, q)
     if key in _cache:
         return _cache[key]
-    q2 = re.sub(r"^(how (tall|high|long|big|old|far)|how many people live in|who|what|where|when)\s+"
-                r"((is|are|was|were|does|did)\s+)?(a |an |the )?", "", q)
+    hit = _disk_cache().get(q)
+    if hit:
+        return {k: hit[k] for k in ("text", "url", "provider")}
+    q2 = rewrite(re.sub(r"^(how (tall|high|long|big|old|far)|how many people live in|who|what|where|when)('?s)?\s+"
+                        r"((is|are|was|were|does|did)\s+)?(a |an |the )?", "", q))
+    subject = entity(q2 or q)
     found, used = None, name
-    if name == "brave":
-        found = best_sentence(q, _brave(q), vocab)
-    elif name == "google":
-        found = best_sentence(q, _google(q), vocab)
+    try:
+        if name == "brave":
+            found = best_sentence(q, _brave(q), vocab, subject)
+        elif name == "google":
+            found = best_sentence(q, _google(q), vocab, subject)
+        elif name == "duckduckgo":
+            found = best_sentence(q, _duckduckgo(q), vocab, subject)
+    except (urllib.error.URLError, TimeoutError, KeyError):
+        found = None  # blocked, down or misconfigured: Wikipedia below
     if not found:  # Wikipedia: the question, plus the thing it is about
         used = "wikipedia"
         docs = _wikipedia(q2 or q)
-        ent = entity(q2 or q)
-        if ent and ent != (q2 or q):
+        if subject and subject != (q2 or q):
             seen = {u for _, u in docs}
-            docs += [d for d in _wikipedia(ent, 2) if d[1] not in seen]
-        found = best_sentence(q, docs, vocab)
+            try:
+                docs += [d for d in _wikipedia(subject, 2) if d[1] not in seen]
+            except urllib.error.URLError:
+                pass
+        found = best_sentence(q, docs, vocab, subject)
     out = {"text": found[0], "url": found[1], "provider": used} if found else None
     _cache[key] = out
+    if out:
+        _remember(q, out)
     return out

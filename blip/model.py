@@ -138,6 +138,7 @@ class CharModel:
         r"to meet you, ([a-z' ]{1,30}?)[!.]", r"^(?:hi|hello,?) ([a-z' ]{1,30}?)! (?:i'm happy|good to)",
         r"^([a-z' ]{1,30}?)! what a nice name")]
 
+    FILLER = set("hey hi ok okay so um blip please".split())  # dropping these from a query is fine
     EXACT_QUOTE = True  # once blip starts repeating a search result, the server completes it verbatim
     NO_QUOTE = ("nothing found.", "search is off.")
     PIN_AT = "late"  # "late": pinned facts sit just before the last exchange; "start": at the top
@@ -234,7 +235,11 @@ class CharModel:
                 break
             if w in typed:  # only words the user typed: nothing leaks in from earlier turns
                 query.append(w)
-        query = " ".join(query) or re.sub(r"^(what|who|where|when|how)('s| is| are| was)?\s+|[?!.]+$", "", asked).strip()
+        query = " ".join(query)
+        from .search import content  # the same stop words the search uses
+        if set(content(asked.replace("'", ""))) - set(query.replace("'", "").split()) - self.FILLER:
+            # the model dropped too much of the question ("india from usa"): search what was typed
+            query = re.sub(r"^(hey|hi|ok|okay|so|um|blip)\b[ ,]*|^(can|could) you (please )?(tell me )?|[?!.]+$", "", asked).strip()
         yield ("search", query)
         url = ""
         if search is None:
@@ -265,7 +270,7 @@ class CharModel:
                 return  # the whole result has been repeated: anything after it is a loop
 
     @staticmethod
-    def quote_rest(said, text, lead=12):
+    def quote_rest(said, text, lead=8):
         """If `said` ends with the first `lead` letters of `text` (punctuation ignored), return the
         part of `text` still to come; otherwise None."""
         norm = lambda x: re.sub(r"[^a-z0-9]", "", x)
