@@ -17,6 +17,19 @@ Python 3.12 + `torch==2.12.1` (pinned to the build already in the local uv cache
 .venv/bin/python sample.py --ckpt ckpt_1k.pt --prompt "the cat "     # generate text
 ```
 
+## Chat
+
+```bash
+.venv/bin/python chat.py            # open http://127.0.0.1:8000
+```
+
+Local web page to talk to any trained checkpoint (`*.pt` in the repo root). Type the start of a sentence; the model continues it, streaming one character at a time. It's a completion model, not an assistant: each message is independent and it only sees the last `context` characters.
+
+- model picker + live stats (params, layers, context)
+- temperature slider, max chars, "one line" toggle (stop at end of line), Stop button
+- warns which characters it ignored (anything not in its vocab, e.g. `,`)
+- stdlib server, no extra dependencies; `--port` or `PORT` env to change port
+
 `train.py` flags: `--preset`, `--data`, `--steps`, `--batch`, `--lr`, `--out`, `--device`.
 `sample.py` flags: `--ckpt`, `--prompt`, `--tokens`, `--temperature`.
 
@@ -32,9 +45,10 @@ Learns vocabulary, word order and punctuation; still misspells words.
 
 | file | what |
 |------|------|
-| `blip/model.py` | GPT model (pre-norm blocks, causal attention, tied embeddings) + `PRESETS` |
+| `blip/model.py` | GPT model (pre-norm blocks, causal attention, tied embeddings), `PRESETS`, `CharModel` loader |
 | `train.py` | char tokenizer, training loop (AdamW + cosine LR), saves `ckpt_<preset>.pt` |
 | `sample.py` | loads checkpoint, generates text |
+| `chat.py`, `blip/chat.html` | local chat web UI with streaming |
 | `data/make_tiny.py` | builds `data/tiny.txt`: 6,000 simple synthetic sentences |
 
 ## Scale
