@@ -24,6 +24,8 @@ def main():
     p.add_argument("--lr", type=float, default=1e-2)
     p.add_argument("--out", default=None, help="checkpoint path (default ckpt_<preset>.pt)")
     p.add_argument("--device", default=None)
+    p.add_argument("--chat", action="store_true",
+                   help="dialogue data: every batch row starts at a 'system:' line; system prompt saved in checkpoint")
     a = p.parse_args()
 
     torch.manual_seed(0)
@@ -36,13 +38,27 @@ def main():
     n = int(0.9 * len(data))
     train, val = data[:n], data[n:]
 
+    system_prompt, starts = None, {}
+    if a.chat:
+        system_prompt = text.split("\n", 1)[0].removeprefix("system: ")
+        marker = "system: "
+        pos = [i for i in range(len(text)) if text.startswith(marker, i)]
+        starts = {"train": torch.tensor([i for i in pos if i < n]),
+                  "val": torch.tensor([i - n for i in pos if i >= n])}
+        print(f"chat mode: {len(pos):,} dialogues, system prompt: {system_prompt!r}")
+
     cfg = Config(vocab_size=len(chars), **PRESETS[a.preset])
     model = GPT(cfg).to(device)
     print(f"preset={a.preset} vocab={len(chars)} params={model.num_params():,} device={device} tokens={len(data):,}")
 
     def batch(split):
         d = train if split == "train" else val
-        ix = torch.randint(len(d) - cfg.block_size - 1, (a.batch,))
+        if a.chat:  # align rows to dialogue starts so the model always sees the system prompt first
+            s = starts[split]
+            s = s[s < len(d) - cfg.block_size - 1]
+            ix = s[torch.randint(len(s), (a.batch,))]
+        else:
+            ix = torch.randint(len(d) - cfg.block_size - 1, (a.batch,))
         x = torch.stack([d[i:i + cfg.block_size] for i in ix])
         y = torch.stack([d[i + 1:i + cfg.block_size + 1] for i in ix])
         return x.to(device), y.to(device)
@@ -70,7 +86,8 @@ def main():
         sched.step()
 
     out = a.out or f"ckpt_{a.preset}.pt"
-    torch.save({"config": cfg.__dict__, "chars": chars, "state": model.state_dict()}, out)
+    torch.save({"config": cfg.__dict__, "chars": chars, "state": model.state_dict(),
+                "system_prompt": system_prompt}, out)
     print(f"saved {out}")
 
 
