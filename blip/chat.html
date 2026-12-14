@@ -236,6 +236,8 @@
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M8.5 7.5h7M9 12h.01M12 12h.01M15 12h.01M9 15.5h.01M12 15.5h.01M15 15.5h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M10 6H6.5a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2H16a2 2 0 0 0 2-2V14M13.5 4.5h6v6M19.5 4.5L11 13"/></symbol>
 </svg>
 <aside id="side" aria-label="Chats">
@@ -342,6 +344,8 @@ function save() {
 }
 const titleOf = s => s.title || "New chat";
 const modelOk = name => models.some(m => m.name === name);
+const tagOf = name => name.replace(/^ckpt_|\.pt$/g, "");
+const labelOf = name => models.find(m => m.name === name)?.label || tagOf(name);
 const defaultModel = () => (models.filter(m => m.system_prompt).pop() || models[models.length - 1]).name;
 
 function newSession(model, title) {
@@ -447,7 +451,7 @@ function renderList() {
     const name = document.createElement("div"); name.className = "name"; name.textContent = titleOf(s);
     const sub = document.createElement("div"); sub.className = "sub";
     const n = s.items.filter(i => i.who === "you").length;
-    sub.textContent = `${s.model.replace(/^ckpt_|\.pt$/g, "")} · ${n} msg${n === 1 ? "" : "s"} · ${ago(s.updated)}`;
+    sub.textContent = `${labelOf(s.model)} · ${n} msg${n === 1 ? "" : "s"} · ${ago(s.updated)}`;
     t.append(name, sub);
     const ren = iconButton("pencil", "Rename chat", `Rename (${ALT}R)`);
     ren.onclick = e => { e.stopPropagation(); if (s !== session) openSession(s); startRename(s); };
@@ -467,7 +471,7 @@ async function loadModels() {
     if (models.error) throw new Error(models.error);
   } catch (e) { $("stats").textContent = "could not load models: " + e.message; return; }
   $("model").innerHTML = "";
-  models.forEach(m => { const o = document.createElement("option"); o.value = o.textContent = m.name; $("model").appendChild(o); });
+  models.forEach(m => { const o = document.createElement("option"); o.value = m.name; o.textContent = m.label; $("model").appendChild(o); });
   loadSessions();
   const last = sessions.find(s => s.id === localStorage.getItem(CUR));
   if (last) openSession(last);
@@ -515,12 +519,14 @@ function render() {
     const empty = document.createElement("div"); empty.className = "empty"; empty.id = "empty";
     const h = document.createElement("h2"); h.textContent = mode.title;
     const chips = document.createElement("div"); chips.className = "chips";
-    (isChat() && current.can_search ? ["hi", "what's 38 + 47?", "who was albert einstein?", "tell me a joke"] : mode.chips).forEach(p => {
+    (isChat() && current.has_tools ? ["hi", "what's 345 x 27?", "i had 40 apples and ate 12. how many are left?", "who was marie curie?", "what time is it?"]
+      : isChat() && current.can_search ? ["hi", "what's 38 + 47?", "who was albert einstein?", "tell me a joke"] : mode.chips).forEach(p => {
       const c = document.createElement("button"); c.type = "button"; c.className = "chip"; c.textContent = p;
       c.onclick = () => send(p);
       chips.appendChild(c);
     });
-    empty.append(h, mode.body + (isChat() && current.can_search ? " It can also do simple math and look things up on the web." : ""), chips);
+    empty.append(h, mode.body + (isChat() && current.has_tools ? " It uses a calculator for sums of any size, checks the clock, and looks things up on the web."
+      : isChat() && current.can_search ? " It can also do simple math and look things up on the web." : ""), chips);
     t.appendChild(empty);
   }
   session.items.forEach(it => it.who === "you" ? add("you", it.text) : botEl(it));
@@ -545,11 +551,24 @@ const host = url => { try { return new URL(url).hostname.replace(/^www\./, ""); 
 // since blip's reply repeats it
 function toolEl(it) {
   const d = document.createElement("div"); d.className = "tool";
-  const r = it.search.result;
-  d.innerHTML = icon("search");
+  const r = it.search.result, kind = it.search.kind || "search";
+  d.innerHTML = icon(kind);
   const label = document.createElement("span");
-  label.textContent = r == null ? "Searching " : NO_RESULT.has(r) ? (r === "search is off." ? "Search is off · " : "No results for ") : "Searched ";
   const q = document.createElement("span"); q.className = "q"; q.textContent = `“${it.search.q}”`;
+  if (kind === "calc") {
+    label.textContent = r == null ? "Calculating " : r === "can't work that out." ? "Couldn't calculate " : "Calculated ";
+    if (r != null && r !== "can't work that out.") q.textContent = `${it.search.q} = ${r}`;
+    d.append(label, q);
+    if (r == null) d.classList.add("busy"); else if (r === "can't work that out.") d.classList.add("none");
+    return d;
+  }
+  if (kind === "clock") {
+    label.textContent = r == null ? "Checking the clock" : "Checked the clock";
+    d.append(label);
+    if (r == null) d.classList.add("busy");
+    return d;
+  }
+  label.textContent = r == null ? "Searching " : NO_RESULT.has(r) ? (r === "search is off." ? "Search is off · " : "No results for ") : "Searched ";
   d.append(label, q);
   if (r == null) d.classList.add("busy");
   else if (NO_RESULT.has(r)) d.classList.add("none");
@@ -619,7 +638,7 @@ function historyOf(items) {
       const b = items[i + 1];
       h.push({ role: "user", content: items[i].text });
       if (b.search && b.search.result != null)
-        h.push({ role: "blip", content: "search: " + b.search.q }, { role: "result", content: b.search.result });
+        h.push({ role: "blip", content: (b.search.kind || "search") + ": " + b.search.q }, { role: "result", content: b.search.result });
       h.push({ role: "blip", content: b.text });
     }
   }
@@ -676,7 +695,9 @@ async function send(prompt) {
     const onEvent = ev => {
       if (ev.t != null) out.textContent += ev.t;
       else if (ev.dropped != null) dropped = ev.dropped;
-      else if (ev.search != null) { it.search = { q: ev.search }; tool = toolEl(it); bot.insertBefore(tool, out); }
+      else if (ev.tool != null || ev.search != null) {
+        it.search = { kind: ev.tool || "search", q: ev.q ?? ev.search }; tool = toolEl(it); bot.insertBefore(tool, out);
+      }
       else if (ev.result != null) {
         it.search.result = ev.result; it.search.url = ev.url;
         const t2 = toolEl(it); tool.replaceWith(t2); tool = t2;
@@ -733,11 +754,11 @@ function retry() {
 function exportChat() {
   const s = session;
   if (!s.items.length) return toast("this chat is empty");
-  const lines = [`# ${titleOf(s)}`, `# model: ${s.model}`, ""];
+  const lines = [`# ${titleOf(s)}`, `# model: ${labelOf(s.model)}`, ""];
   if (models.find(m => m.name === s.model)?.system_prompt) lines.push("system: " + current.system_prompt);
   s.items.forEach(i => {
     if (i.who === "you") return lines.push("you: " + i.text);
-    if (i.search) lines.push("blip: search: " + i.search.q, "result: " + (i.search.result ?? "") + (i.search.url ? "  (" + i.search.url + ")" : ""));
+    if (i.search) lines.push(`blip: ${i.search.kind || "search"}: ` + i.search.q, "result: " + (i.search.result ?? "") + (i.search.url ? "  (" + i.search.url + ")" : ""));
     lines.push("blip: " + (i.echo || "") + i.text);
   });
   const a = document.createElement("a");
@@ -806,12 +827,13 @@ const COMMANDS = [
   { name: "max", args: "<chars>", help: "set max reply length", run: a => {
       const n = parseInt(a, 10); if (!(n > 0)) return toast("usage: /max 200");
       $("tokens").value = Math.min(2000, n); toast("max " + $("tokens").value + " chars"); } },
-  { name: "model", args: "<name>", help: "switch model (opens a new chat)", run: a => {
-      const m = models.find(m => m.name === a) || models.find(m => m.name.includes(a || "\0"));
-      if (!m) return toast("models: " + models.map(m => m.name.replace(/^ckpt_|\.pt$/g, "")).join(", "));
-      newSession(m.name); toast("model " + m.name); } },
+  { name: "model", args: "<name>", help: "switch model, e.g. /model sonar (opens a new chat)", run: a => {
+      const q = (a || "\0").toLowerCase();
+      const m = models.find(m => m.name === a || m.label.toLowerCase() === q) || models.find(m => m.name.includes(q));
+      if (!m) return toast("models: " + models.map(m => m.label.toLowerCase()).join(", "));
+      newSession(m.name); toast("model " + m.label); } },
   { name: "search", args: "[on|off]", help: "turn web search on or off", run: a => {
-      if (!current.can_search) return toast("this model can't search · try chat_v1.2");
+      if (!current.can_search) return toast("this model can't search · try sonar");
       setSearch(a ? /^(on|1|yes)$/i.test(a) : !$("searchOn").checked);
       toast("web search " + ($("searchOn").checked ? "on" : "off")); } },
   { name: "export", help: "download this chat as a .txt file", run: exportChat },

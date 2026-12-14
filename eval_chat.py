@@ -38,7 +38,7 @@ def known_words(path="data/chat.txt", min_count=30):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", default="ckpt_chat_v1.2.pt")
+    p.add_argument("--ckpt", default="ckpt_chat_v1.3.pt")
     p.add_argument("--temperature", type=float, default=0.5)
     p.add_argument("--top-k", type=int, default=0)
     p.add_argument("--show", type=int, default=6, help="how many failures to print per test")
@@ -201,6 +201,9 @@ def main():
     if "=" not in m.stoi:
         return  # older checkpoints were not trained for math or search
 
+    if m.has_tools:
+        return tools_eval(m, a)
+
     # 7. math. Two-digit pairs come from held_out_pair(): never in the training data.
     rng = random.Random(7)
     ask = lambda q: "".join(m.reply([{"role": "user", "content": q}], 200, a.temperature, a.top_k or None))
@@ -263,6 +266,124 @@ def main():
         h = [{"role": "user", "content": u}, {"role": "blip", "content": f"search: {query}"}, {"role": "result", "content": "search is off."}]
         off += "off" in "".join(m.reply(h, 200, a.temperature, a.top_k or None))
     print(f"search    chit-chat that wrongly searched {len(false)}/{len(chit)} {false}, says search is off {off}/10")
+
+
+def tools_eval(m, a):
+    """v1.3+: math goes through the calculator, time through the clock, follow-ups keep their topic."""
+    import re
+    from blip.tools import calc
+
+    def run(turns, found=None):
+        """Chat through `turns`; returns [(tool kind, arg, answer text)] per turn."""
+        msgs, out = [], []
+        finder = found or (lambda q: {"text": f"{q} is a thing people search for.", "url": ""})
+        for u in turns:
+            msgs.append({"role": "user", "content": u})
+            kind = arg = res = None
+            text = ""
+            for ev in m.chat(msgs, 200, a.temperature, a.top_k or None, search=finder):
+                if ev[0] == "text":
+                    text += ev[1]
+                elif ev[0] == "search":
+                    kind, arg = "search", ev[1]
+                elif ev[0] == "tool":
+                    kind, arg = ev[1], ev[2]
+                else:
+                    res = ev[1]
+            if kind:
+                msgs += [{"role": "blip", "content": f"{kind}: {arg}"}, {"role": "result", "content": res}]
+            msgs.append({"role": "blip", "content": text})
+            out.append((kind, arg, text))
+        return out
+
+    def has(text, value):
+        return re.search(rf"(?<![\d.]){re.escape(value)}(?![\d])", text) is not None
+
+    rng = random.Random(9)
+    R = rng.randint
+    groups = {
+        "small + - x (1-2 digits)": [(f"what is {x} + {y}", f"{x} + {y}") for x, y in [(R(0, 99), R(0, 99)) for _ in range(15)]]
+            + [(f"what's {x} minus {y}", f"{x} - {y}") for x, y in [sorted((R(0, 99), R(0, 99)), reverse=True) for _ in range(15)]]
+            + [(f"what is {x} times {y}", f"{x} x {y}") for x, y in [(R(2, 12), R(2, 12)) for _ in range(10)]],
+        "big + - (3-5 digits)": [(f"what's {x} + {y}", f"{x} + {y}") for x, y in [(R(100, 99999), R(100, 9999)) for _ in range(20)]]
+            + [(f"what is {x} - {y}", f"{x} - {y}") for x, y in [(R(1000, 99999), R(100, 999)) for _ in range(20)]],
+        "multiply / divide": [(f"what is {x} x {y}", f"{x} x {y}") for x, y in [(R(13, 999), R(13, 99)) for _ in range(20)]]
+            + [(f"what's {x * y} divided by {y}", f"{x * y} / {y}") for x, y in [(R(2, 300), R(2, 40)) for _ in range(20)]],
+        "% decimals negatives 3 numbers": [(f"what's {x}% of {y}", f"{x}% of {y}") for x, y in [(R(1, 9) * 5, R(1, 20) * 50) for _ in range(10)]]
+            + [(f"what is {x} + {y}", f"{x} + {y}") for x, y in [(round(R(1, 9999) / 10, 1), round(R(1, 999) / 10, 1)) for _ in range(10)]]
+            + [(f"what is {x} - {y}", f"{x} - {y}") for x, y in [(R(1, 50), R(51, 200)) for _ in range(10)]]
+            + [(f"what's {x} + {y} + {z}", f"{x} + {y} + {z}") for x, y, z in [(R(1, 999), R(1, 99), R(1, 99)) for _ in range(10)]],
+    }
+    for g, cases in groups.items():
+        ok, fails = 0, []
+        for q, expr in cases:
+            want = calc(expr)
+            kind, arg, text = run([q])[0]
+            if kind == "calc" and has(text, want):
+                ok += 1
+            else:
+                fails.append(f"{q} -> [{kind}: {arg}] {text}  (want {want})")
+        print(f"math      {g}: {ok}/{len(cases)}")
+        for f in fails[:a.show]:
+            print("   x", f)
+
+    # word problems (new numbers each time) and follow-ups on the last answer
+    ok, fails, n = 0, [], 30
+    for _ in range(n):
+        q, expr, _ = mc.word_problem(rng)
+        want = calc(expr)
+        kind, arg, text = run([q])[0]
+        if kind == "calc" and has(text, want):
+            ok += 1
+        else:
+            fails.append(f"{q} -> [{kind}: {arg}] {text}  (want {want})")
+    print(f"math      word problems: {ok}/{n}")
+    for f in fails[:a.show]:
+        print("   x", f)
+    ok, fails, n = 0, [], 20
+    for _ in range(n):
+        x, y, z = R(10, 500), R(10, 500), R(2, 99)
+        follow, op = rng.choice([("and minus {z}?", "-"), ("now add {z}", "+"), ("and times {z}?", "x"), ("double it", "x2")])
+        want = calc(f"{calc(f'{x} + {y}')} {'x' if op == 'x2' else op} {2 if op == 'x2' else z}")
+        _, (kind, arg, text) = run([f"what's {x} + {y}?", follow.format(z=z)])
+        if kind == "calc" and has(text, want):
+            ok += 1
+        else:
+            fails.append(f"{x} + {y}, then {follow.format(z=z)} -> [{kind}: {arg}] {text}  (want {want})")
+    print(f"math      follow-up on the last answer: {ok}/{n}")
+    for f in fails[:a.show]:
+        print("   x", f)
+
+    # clock
+    qs = ["what time is it?", "what's the date today?", "what day is it?", "what year is it?", "tell me the time",
+          "do you know what time it is?", "what's today's date?", "what month is it?"]
+    clock = sum(run([q])[0][0] == "clock" for q in qs)
+    print(f"clock     uses the clock {clock}/{len(qs)}")
+
+    # follow-up searches keep the topic
+    ok, fails, n = 0, [], 20
+    for i in range(n):
+        x, y = mc.random_name(rng), mc.random_name(rng)
+        if i % 2:
+            turns, key = [f"what's the capital of {x}?", f"and of {y}?"], ["capital", y]
+        else:
+            person = f"{x} {y}"
+            turns, key = [f"who is {person}?", rng.choice(["when was she born?", "where is he from?", "when was he born?"])], [x, y]
+        kind, arg, text = run(turns)[1]
+        if kind == "search" and all(k in (arg or "") for k in key):
+            ok += 1
+        else:
+            fails.append(f"{turns} -> [{kind}: {arg}]")
+    print(f"search    follow-up keeps the topic {ok}/{n}")
+    for f in fails[:a.show]:
+        print("   x", f)
+
+    # should not use a tool: can't-do requests, about-me, gibberish
+    asks = ["write a poem about cats", "write an email to my boss", "translate hello to french", "tell me about yourself",
+            "who are you?", "write python code to sort a list", "draw me a dog", "can you write a song about rain",
+            "asdfg qwer", "zzkj lpo", "hjkl", "xqz vbn mmk"]
+    wrong = [q for q in asks if run([q])[0][0]]
+    print(f"no-tool   used a tool when it shouldn't {len(wrong)}/{len(asks)} {wrong}")
 
 
 if __name__ == "__main__":
