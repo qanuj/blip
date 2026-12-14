@@ -80,9 +80,36 @@ class GPT(nn.Module):
         return logits, loss
 
     @torch.no_grad()
-    def generate(self, idx, max_new_tokens, temperature=1.0):
+    def stream(self, idx, max_new_tokens, temperature=1.0):
+        """Yield one new token id at a time."""
         for _ in range(max_new_tokens):
             logits, _ = self(idx[:, -self.config.block_size:])
-            probs = F.softmax(logits[:, -1] / temperature, dim=-1)
-            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
-        return idx
+            probs = F.softmax(logits[:, -1] / max(temperature, 1e-3), dim=-1)
+            nxt = torch.multinomial(probs, 1)
+            idx = torch.cat([idx, nxt], dim=1)
+            yield nxt.item()
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens, temperature=1.0):
+        new = list(self.stream(idx, max_new_tokens, temperature))
+        return torch.cat([idx, torch.tensor([new], dtype=idx.dtype)], dim=1)
+
+
+class CharModel:
+    """Checkpoint + char tokenizer, ready for text in / text out."""
+
+    def __init__(self, path):
+        ck = torch.load(path, map_location="cpu")
+        self.model = GPT(Config(**ck["config"]))
+        self.model.load_state_dict(ck["state"])
+        self.model.eval()
+        self.chars = ck["chars"]
+        self.stoi = {c: i for i, c in enumerate(self.chars)}
+
+    def encode(self, text):
+        ids = [self.stoi[c] for c in text.lower() if c in self.stoi]
+        return torch.tensor([ids or [0]])
+
+    def stream(self, prompt, max_new_tokens=200, temperature=0.8):
+        for i in self.model.stream(self.encode(prompt), max_new_tokens, temperature):
+            yield self.chars[i]
