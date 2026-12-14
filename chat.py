@@ -9,9 +9,22 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from blip import search as web
 from blip.model import CharModel
 
 ROOT = Path(__file__).parent
+
+
+def load_env(path=ROOT / ".env"):
+    """KEY=VALUE lines from a git-ignored .env (e.g. BRAVE_API_KEY); real environment variables win."""
+    if path.exists():
+        for line in path.read_text().splitlines():
+            k, sep, v = line.strip().partition("=")
+            if sep and k and not k.startswith("#"):
+                os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+
+
+load_env()
 PAGE_PATH = ROOT / "blip" / "chat.html"  # read on each request, so page edits show on reload
 _models: dict[tuple, CharModel] = {}
 _lock = threading.Lock()
@@ -42,6 +55,8 @@ def info(name):
         "layers": c.n_layer,
         "embd": c.n_embd,
         "system_prompt": m.system_prompt,
+        "can_search": m.system_prompt is not None and "=" in m.stoi,  # v1.2+ trained with search + math
+        "search_provider": web.provider(),
     }
 
 
@@ -81,35 +96,48 @@ class Handler(BaseHTTPRequestHandler):
             m = get_model(req["ckpt"])
             tokens = max(1, min(int(req.get("tokens", 200)), 2000))
             temp = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))
-            headers = {}
             if self.path == "/api/chat":
                 if not m.system_prompt:
                     raise ValueError("this checkpoint was not trained for chat (no system prompt)")
-                msgs = [{"role": "blip" if x["role"] == "blip" else "user", "content": str(x["content"])}
-                        for x in req["messages"]][-40:]
+                roles = {"blip": "blip", "result": "result"}
+                msgs = [{"role": roles.get(x["role"], "user"), "content": str(x["content"])}
+                        for x in req["messages"]][-60:]
                 if not msgs or msgs[-1]["role"] != "user":
                     raise ValueError("last message must be from the user")
-                headers["X-Dropped-Turns"] = str(m.chat_prompt(msgs)[1])
-                chars = m.reply(msgs, tokens, temp)
+                use_search = bool(req.get("search", True))
+                finder = (lambda q: web.search(q, set(m.chars))) if use_search else None
+                events = chat_events(m, msgs, tokens, temp, finder)
+                ctype = "application/x-ndjson"
             else:
-                chars = completion(m, str(req.get("prompt", "")), tokens, temp,
-                                   bool(req.get("stop_newline", True)))
+                events = completion(m, str(req.get("prompt", "")), tokens, temp,
+                                    bool(req.get("stop_newline", True)))
+                ctype = "text/plain; charset=utf-8"
         except Exception as e:
             return self._json({"error": str(e)}, 400)
 
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Connection", "close")  # HTTP/1.0: body streams until close
         self.send_header("Cache-Control", "no-cache")
-        for k, v in headers.items():
-            self.send_header(k, v)
         self.end_headers()
         try:
-            for ch in chars:
-                self.wfile.write(ch.encode())
+            for chunk in events:
+                self.wfile.write(chunk.encode())
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # user hit stop
+
+
+def chat_events(m, msgs, tokens, temp, finder):
+    """One JSON object per line: {"dropped": n}, {"search": q}, {"result": text, "url": u}, {"t": chars}."""
+    yield json.dumps({"dropped": m.chat_prompt(msgs)[1]}) + "\n"
+    for ev in m.chat(msgs, tokens, temp, search=finder):
+        if ev[0] == "text":
+            yield json.dumps({"t": ev[1]}) + "\n"
+        elif ev[0] == "search":
+            yield json.dumps({"search": ev[1]}) + "\n"
+        else:
+            yield json.dumps({"result": ev[1], "url": ev[2]}) + "\n"
 
 
 def completion(m, prompt, tokens, temp, stop_newline):
@@ -130,7 +158,7 @@ def main():
     if not checkpoints():
         raise SystemExit("no *.pt checkpoints found — run train.py first")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"blip chat on http://127.0.0.1:{a.port}  (models: {', '.join(checkpoints())})")
+    print(f"blip chat on http://127.0.0.1:{a.port}  (models: {', '.join(checkpoints())}; search: {web.provider()})")
     srv.serve_forever()
 
 

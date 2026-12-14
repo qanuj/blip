@@ -16,6 +16,7 @@ Names are mostly unseen/made-up so the model must copy them letter by letter.
 Dialogues are separated by a blank line. Output: data/chat.txt
 """
 import random
+import re
 
 SYSTEM = "you are blip, a tiny friendly bot. keep answers short and kind."
 MAX_CHARS = 447  # a whole dialogue must fit the model's context window (448)
@@ -220,16 +221,12 @@ THINGS = ["mars", "france", "japan", "the moon", "the sun", "india", "brazil", "
 OBJECTS = ["car", "phone", "laptop", "bike", "sink", "printer", "website", "essay", "resume", "email", "tv",
            "garden", "roof", "code", "homework", "report", "budget", "poem", "song", "speech"]
 UNKNOWN_USER = [
-    "what is the capital of {t}", "tell me about {t}", "explain {t}", "how does {t} work", "who invented {t}",
-    "what do you know about {t}", "how big is {t}", "how far is {t}", "what is {t}", "why is {t} important",
     "can you fix my {o}", "write my {o} for me", "how do i fix my {o}", "can you build a {o}", "make me a {o}",
-    "where can i buy a {o}", "how much is a {o}", "what is the best {o}", "review my {o}", "check my {o}",
-    "what is {d} plus {d}", "what's {d}+{d}", "what is {d} times {d}", "{d} + {d}", "what is {d} minus {d}",
-    "who is {person}", "do you know {person}", "can you write {lang} code", "do you speak {lang}",
-    "what time is it", "what day is it", "what is two plus two", "who is the president", "who won the game",
-    "what is the meaning of life", "can you drive a car", "what is the answer", "translate this for me",
-    "do my homework", "what should i invest in", "what is the news today", "can you see me", "call my mom",
+    "review my {o}", "check my {o}", "can you write {lang} code", "do you speak {lang}",
+    "what time is it", "what day is it", "what is the meaning of life", "can you drive a car", "what is the answer",
+    "translate this for me", "do my homework", "what should i invest in", "can you see me", "call my mom",
     "play some music", "set an alarm", "what is my password", "order me a pizza", "book a flight for me",
+    "what is {d} to the power of {d}", "what is the square root of {d}",
 ]
 
 QUESTION_WORDS = {"what", "what's", "how", "how's", "who", "where", "when", "why", "do", "are", "can", "will",
@@ -302,6 +299,157 @@ def style(rng, text, noisy=True):
         elif rng.random() < 0.2:
             text += rng.choice(".!")
     return text
+
+
+# ---------------- math ----------------
+# Two-digit pairs kept out of training, so eval_chat.py can test sums the model never saw.
+def held_out_pair(a, b):
+    return (a * 7 + b * 3) % 17 == 0
+
+
+def add_steps(a, b):
+    """Column addition, one small step per sentence, so a tiny model can follow it."""
+    ao, at, bo, bt = a % 10, a // 10, b % 10, b // 10
+    ones = ao + bo
+    if a < 10 or b < 10:  # two-digit + one-digit
+        big, small = (a, b) if a >= 10 else (b, a)
+        o = big % 10 + small
+        if o < 10:
+            return f"ones {big % 10} + {small} = {o}. so {a} + {b} = {a + b}."
+        return f"ones {big % 10} + {small} = {o}, carry 1. tens {big // 10} + 1 = {big // 10 + 1}. so {a} + {b} = {a + b}."
+    if ones < 10:
+        return f"ones {ao} + {bo} = {ones}. tens {at} + {bt} = {at + bt}. so {a} + {b} = {a + b}."
+    return f"ones {ao} + {bo} = {ones}, carry 1. tens {at} + {bt} + 1 = {at + bt + 1}. so {a} + {b} = {a + b}."
+
+
+def sub_steps(a, b):
+    """Column subtraction with borrowing (a >= b)."""
+    ao, at, bo, bt = a % 10, a // 10, b % 10, b // 10
+    if ao >= bo:
+        return f"ones {ao} - {bo} = {ao - bo}. tens {at} - {bt} = {at - bt}. so {a} - {b} = {a - b}."
+    return f"ones {ao} - {bo} needs a borrow, {ao + 10} - {bo} = {ao + 10 - bo}. tens {at} - {bt} - 1 = {at - bt - 1}. so {a} - {b} = {a - b}."
+
+
+def sub_steps_one(a, b):
+    """Two-digit minus one-digit."""
+    ao, at = a % 10, a // 10
+    if ao >= b:
+        return f"ones {ao} - {b} = {ao - b}. so {a} - {b} = {a - b}."
+    return f"ones {ao} - {b} needs a borrow, {ao + 10} - {b} = {ao + 10 - b}. tens {at} - 1 = {at - 1}. so {a} - {b} = {a - b}."
+
+
+ADD_Q = ["what is {a} + {b}", "what's {a} plus {b}", "{a} + {b}", "{a}+{b}", "what is {a} plus {b}", "how much is {a} + {b}",
+         "can you add {a} and {b}", "add {a} and {b}", "{a} plus {b}", "whats {a}+{b}"]
+SUB_Q = ["what is {a} - {b}", "what's {a} minus {b}", "{a} - {b}", "{a}-{b}", "what is {a} minus {b}", "take {b} from {a}",
+         "{a} minus {b}", "how much is {a} - {b}"]
+MUL_Q = ["what is {a} times {b}", "what's {a} x {b}", "{a} x {b}", "{a}*{b}", "{a} times {b}", "what is {a} * {b}",
+         "multiply {a} by {b}", "what's {a} times {b}"]
+DIV_Q = ["what is {a} divided by {b}", "{a} / {b}", "{a}/{b}", "what's {a} divided by {b}", "divide {a} by {b}"]
+NICE = ["", "", "", "easy! ", "let me think. ", "ok! ", "sure! "]
+
+
+def two_digit(rng):
+    while True:
+        if rng.random() < 0.7:
+            a, b = rng.randint(10, 99), rng.randint(10, 99)
+        else:
+            a, b = rng.randint(10, 99), rng.randint(0, 9)
+            if rng.random() < 0.5:
+                a, b = b, a
+        if not held_out_pair(a, b):
+            return a, b
+
+
+# ---------------- search ----------------
+NATIONS = ["french", "indian", "japanese", "brazilian", "german", "kenyan", "canadian", "mexican", "italian", "korean",
+           "american", "british", "spanish", "chinese", "egyptian", "swedish", "nigerian", "australian", "russian", "polish"]
+JOBS = ["singer", "painter", "writer", "footballer", "actor", "scientist", "chess player", "chef", "poet", "director",
+        "inventor", "astronaut", "rapper", "dancer", "doctor", "politician", "tennis player", "architect", "composer", "explorer"]
+KNOWN_FOR = ["her songs about the sea", "his early paintings", "a famous book about dogs", "winning a world cup",
+             "a hit tv show", "discovering a new star", "the first electric kite", "a big win in 2010", "funny movies",
+             "a long trip to the south pole", "a famous bridge", "his work on robots", "her short stories",
+             "a record in the long jump", "a popular cooking show", "a new kind of glass"]
+PLACE_KIND = ["town", "city", "village", "small country", "island", "river", "lake", "mountain", "desert", "region"]
+REGION = ["the north of", "the south of", "central", "the east of", "the west of", "the coast of"]
+THING_KIND = ["a game", "a fruit", "a type of tree", "a dance", "a programming language", "a kind of fish", "a board game",
+              "a sport", "a bird", "a sweet food", "a disease", "a type of rock", "a band", "a festival", "a car", "an app"]
+THING_DOES = ["played with cards", "that grows in hot places", "from the old days", "made in the 1990s",
+              "that people eat in winter", "known for its bright colors", "popular with kids", "that lives in rivers",
+              "used to build websites", "with four players", "that started in 1985", "with a long red tail"]
+
+LONGER = [", best known for {k}", " and one of the most famous {job}s of all time", ", who lived from {y1} to {y2}",
+          ", with an area of {n} square km", ", and the home of the {x} river", " and the first {nat}-born {job}",
+          ", including the {x} awards in {y2}", ", founded in {y1} by {x}", " that is about {n} km from the coast",
+          ", so small that it cannot be seen without a microscope", ", although some say it began in {y1}"]
+
+# first sentence of a search result, made-up names so blip learns to copy, not to remember
+def search_case(rng):
+    """Returns (user question, search query, result sentence)."""
+    u, q, r = _search_case(rng)
+    if rng.random() < 0.45 and len(r) < 90:  # real results run longer: add a clause
+        r = r[:-1] + rng.choice(LONGER).format(
+            y1=rng.randint(1700, 1950), y2=rng.randint(1951, 2020), n=f"{rng.randint(1, 99)},{rng.randint(100, 999)}",
+            job=rng.choice(JOBS), k=rng.choice(KNOWN_FOR), nat=rng.choice(NATIONS), x=random_name(rng)) + "."
+    if rng.random() < 0.15:
+        r = r.replace(" is a ", rng.choice([" is a well-known ", " is a long-running ", " is a world-famous "]), 1)
+    return u, q, re.sub(r"\ba ([aeiou])", r"an \1", r)[:140]
+
+
+def _search_case(rng):
+    nm = lambda: random_name(rng)
+    k = rng.random()
+    if k < 0.3:  # person
+        person = f"{nm()} {nm()}" if rng.random() < 0.8 else nm()
+        q = rng.choice(["who is {x}", "who was {x}", "tell me about {x}", "do you know {x}", "who's {x}", "what do you know about {x}"])
+        r = rng.choice([
+            f"{person} is a {rng.choice(NATIONS)} {rng.choice(JOBS)}.",
+            f"{person} is a {rng.choice(NATIONS)} {rng.choice(JOBS)} known for {rng.choice(KNOWN_FOR)}.",
+            f"{person} was a {rng.choice(NATIONS)} {rng.choice(JOBS)} born in {rng.randint(1800, 2005)}.",
+            f"{person} was a {rng.choice(NATIONS)}-born {rng.choice(JOBS)} and {rng.choice(JOBS)}.",
+            f"{person} is a {rng.choice(JOBS)} from {nm()}, known for {rng.choice(KNOWN_FOR)}."])
+        return q.format(x=person), person, r
+    if k < 0.55:  # place
+        place = nm()
+        kind = rng.choice(PLACE_KIND)
+        if rng.random() < 0.35:
+            q = rng.choice(["what is the capital of {x}", "what's the capital of {x}", "capital of {x}"])
+            city = nm()
+            r = rng.choice([f"the capital of {place} is {city}.", f"{city} is the capital and largest city of {place}."])
+            return q.format(x=place), f"capital of {place}", r
+        if rng.random() < 0.3:
+            q = rng.choice(["how many people live in {x}", "how big is {x}", "what is the population of {x}"])
+            r = f"{place} is a {kind} in {rng.choice(REGION)} {nm()} with about {rng.randint(2, 900)},{rng.randint(100, 999)} people."
+            return q.format(x=place), q.format(x=place), r
+        q = rng.choice(["where is {x}", "tell me about {x}", "what is {x}", "search for {x}", "where's {x}"])
+        r = rng.choice([f"{place} is a {kind} in {rng.choice(REGION)} {nm()}.",
+                        f"{place} is a {kind} in {nm()}, known for its {rng.choice(['old bridge', 'hot springs', 'tall towers', 'beaches', 'markets', 'big festival'])}."])
+        return q.format(x=place), place, r
+    if k < 0.75:  # thing
+        thing = nm()
+        q = rng.choice(["what is {x}", "what is a {x}", "explain {x}", "what does {x} mean", "tell me about {x}", "what are {x}"])
+        r = f"{thing} is {rng.choice(THING_KIND)} {rng.choice(THING_DOES)}."
+        return q.format(x=thing), thing, r
+    if k < 0.85:  # numbers
+        thing = nm()
+        if rng.random() < 0.5:
+            q = rng.choice(["how tall is mount {x}", "how high is mount {x}"])
+            return q.format(x=thing), q.format(x=thing), f"mount {thing} is {rng.randint(800, 8800)} meters high."
+        q = rng.choice(["how long is the {x} river", "how long is {x} river"])
+        return q.format(x=thing), q.format(x=thing), f"the {thing} river is about {rng.randint(40, 6900)} km long."
+    # explicit ask to search
+    x = rng.choice([f"{nm()} {nm()}", nm(), f"the {nm()} cup", f"{nm()} festival", f"{nm()} {rng.choice(['band', 'game', 'movie', 'app'])}"])
+    q = rng.choice(["search {x}", "search for {x}", "look up {x}", "google {x}", "can you look up {x}", "can you search {x}",
+                    "find {x}", "please look up {x}", "search the web for {x}"])
+    r = rng.choice([f"{x} is a {rng.choice(['movie', 'game', 'song', 'book', 'show', 'event'])} from {rng.randint(1950, 2025)}.",
+                    f"{x} is {rng.choice(THING_KIND)} {rng.choice(THING_DOES)}.",
+                    f"{x} is a {rng.choice(NATIONS)} {rng.choice(JOBS)}."])
+    return q.format(x=x), x, r
+
+
+SEARCH_SAY = ["", "", "", "i found this: ", "here's what i found: ", "i looked it up! "]
+NO_RESULT = ["sorry, i couldn't find anything about that.", "i looked, but found nothing. sorry!",
+             "hmm, my search came up empty."]
+SEARCH_OFF = ["my search is turned off, so i can't look that up.", "search is off right now, sorry! i can't check that."]
 
 
 class Chat:
@@ -511,8 +659,8 @@ class Chat:
         u = self.p(["what can you do", "what do you do", "what are you good at", "how can you help"])
         if self.rng.random() < 0.5:
             self.pending = "joke"
-            return u, "i can chat, tell jokes, and remember your name. want a joke?"
-        return u, self.p(["not much! but i'm a good listener.", "i can chat, tell jokes, and keep you company."])
+            return u, "i can chat, tell jokes, do simple math, and look things up. want a joke?"
+        return u, self.p(["not much! but i'm a good listener.", "i can chat, do simple math, and look things up for you."])
 
     def like(self, asked=False):
         self.exact = True
@@ -599,6 +747,49 @@ class Chat:
         return self.p(["good night", "goodnight", "i'm going to bed", "time to sleep", "night", "i am going to sleep"]), \
             self.named(["good night, {name}! sweet dreams."], ["good night! sweet dreams.", "sleep well, friend!"])
 
+
+    def math(self):
+        self.exact = True
+        r = self.rng.random()
+        if r < 0.3:  # single digits
+            a, b = self.rng.randint(0, 9), self.rng.randint(0, 9)
+            if self.rng.random() < 0.6:
+                return self.p(ADD_Q).format(a=a, b=b), f"{self.p(NICE)}{a} + {b} = {a + b}."
+            a, b = max(a, b), min(a, b)
+            return self.p(SUB_Q).format(a=a, b=b), f"{self.p(NICE)}{a} - {b} = {a - b}."
+        if r < 0.55:
+            a, b = two_digit(self.rng)
+            return self.p(ADD_Q).format(a=a, b=b), add_steps(a, b)
+        if r < 0.72:
+            a, b = two_digit(self.rng)
+            a, b = max(a, b), min(a, b)
+            step = sub_steps(a, b) if b >= 10 else sub_steps_one(a, b)
+            return self.p(SUB_Q).format(a=a, b=b), step
+        if r < 0.9:  # times tables
+            a, b = self.rng.randint(0, 12), self.rng.randint(0, 12)
+            return self.p(MUL_Q).format(a=a, b=b), f"{self.p(NICE)}{a} x {b} = {a * b}."
+        if r < 0.96:
+            b, c = self.rng.randint(1, 12), self.rng.randint(0, 12)
+            return self.p(DIV_Q).format(a=b * c, b=b), f"{self.p(NICE)}{b * c} / {b} = {c}."
+        a, b = self.rng.randint(100, 99999), self.rng.randint(10, 9999)
+        return self.p(ADD_Q + MUL_Q).format(a=a, b=b), self.p([
+            "that's too big for my tiny brain! i can do numbers up to 99.",
+            "whoa, big numbers! i can only do math up to 99."])
+
+    def search(self):
+        self.exact = True
+        u, query, result = search_case(self.rng)
+        r = self.rng.random()
+        if r < 0.06:
+            return u, f"search: {query}\nresult: nothing found.\nblip: {self.p(NO_RESULT)}"
+        if r < 0.1:
+            return u, f"search: {query}\nresult: search is off.\nblip: {self.p(SEARCH_OFF)}"
+        shown = result
+        if self.rng.random() < 0.25:  # sometimes a second sentence follows: answer with the first
+            _, _, extra = search_case(self.rng)
+            shown = result + " " + extra
+        return u, f"search: {query}\nresult: {shown}\nblip: {self.p(SEARCH_SAY)}{result}"
+
     # --- turn selection ---
 
     ANSWERS = {"mood": "mood", "name": "intro", "joke": "joke_answer", "hobby": "like", "talk": "talk",
@@ -615,7 +806,7 @@ class Chat:
         weighted = [("intro", 10 if not self.name else 0), ("like", 5 if not self.hobby else 0), ("my_name", 3),
                     ("my_hobby", 2), ("bad_event", 9), ("good_event", 6), ("went", 2), ("how_are_you", 5), ("mood", 5), ("joke", 5), ("bot_name", 4), ("can_do", 3),
                     ("angry", 1), ("bored", 2), ("plans", 2), ("hungry", 2), ("color_q", 2), ("pet_have", 3),
-                    ("greet", 2), ("morning", 1), ("thanks", 3), ("bye", 2), ("night", 1), ("unknown", 7), ("simple", 30)]
+                    ("greet", 2), ("morning", 1), ("thanks", 3), ("bye", 2), ("night", 1), ("unknown", 7), ("simple", 32), ("math", 20), ("search", 16)]
         names, weights = zip(*weighted)
         return getattr(self, self.rng.choices(names, weights)[0])()
 

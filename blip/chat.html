@@ -78,6 +78,10 @@
                  vertical-align: -2px; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .meta { font: 11px var(--sans); color: var(--muted); margin-top: 6px; }
+  .tool { font: 12px/1.45 var(--sans); color: var(--muted); border-left: 2px solid var(--accent);
+          padding: 2px 0 2px 10px; margin-bottom: 8px; white-space: normal; }
+  .tool b { color: var(--ink); font-weight: 600; }
+  .tool a { color: var(--accent); }
   .warn { color: var(--warn); }
 
   footer { padding: 12px 20px 18px; border-top: 1px solid var(--line); background: var(--panel); }
@@ -152,6 +156,7 @@
       <input type="range" id="temp" min="0.1" max="1.5" step="0.05" value="0.8">
       <output id="tempOut">0.80</output></label>
     <label>max chars <input type="number" id="tokens" min="1" max="2000" value="200"></label>
+    <label title="Let blip look things up on the web" id="searchWrap"><input type="checkbox" id="searchOn" checked> web search</label>
     <label title="Stop when the model ends a line" id="stopNlWrap"><input type="checkbox" id="stopNl" checked> one line</label>
   </div>
 </header>
@@ -354,6 +359,13 @@ function selectModel(name) {
   $("stats").title = "Known characters: " + current.vocab;
   setTemp(isChat() ? 0.5 : 0.8);  // chat: lower = fewer slips
   $("stopNlWrap").hidden = isChat();
+  $("searchWrap").hidden = !current.can_search;
+  $("searchWrap").title = `Let blip look things up (${current.search_provider || "web"}) · ${ALT}S`;
+}
+
+function setSearch(on) {
+  $("searchOn").checked = on;
+  localStorage.setItem("blip.search", on ? "1" : "0");
 }
 
 function setTemp(v) {
@@ -377,12 +389,12 @@ function render() {
     const empty = document.createElement("div"); empty.className = "empty"; empty.id = "empty";
     const h = document.createElement("h2"); h.textContent = mode.title;
     const chips = document.createElement("div"); chips.className = "chips";
-    mode.chips.forEach(p => {
+    (isChat() && current.can_search ? ["hi", "what's 38 + 47?", "who was albert einstein?", "tell me a joke"] : mode.chips).forEach(p => {
       const c = document.createElement("button"); c.type = "button"; c.className = "chip"; c.textContent = p;
       c.onclick = () => send(p);
       chips.appendChild(c);
     });
-    empty.append(h, mode.body, chips);
+    empty.append(h, mode.body + (isChat() && current.can_search ? " It can also do simple math and look things up on the web." : ""), chips);
     t.appendChild(empty);
   }
   session.items.forEach(it => it.who === "you" ? add("you", it.text) : botEl(it));
@@ -400,8 +412,23 @@ function add(cls, text) {
   return el;
 }
 
+function toolEl(it) {
+  const d = document.createElement("div"); d.className = "tool";
+  const b = document.createElement("b"); b.textContent = "searched: ";
+  d.append(b, it.search.q);
+  if (it.search.result != null) {
+    d.append(document.createElement("br"), it.search.result + " ");
+    if (/^https?:\/\//.test(it.search.url || "")) {
+      const a = document.createElement("a"); a.href = it.search.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = "source"; d.append(a);
+    }
+  } else d.append(" …");
+  return d;
+}
+
 function botEl(it) {
   const bot = add("bot");
+  if (it.search) bot.append(toolEl(it));
   if (it.echo) { const e = document.createElement("span"); e.className = "echo"; e.textContent = it.echo; bot.append(e); }
   const out = document.createElement("span"); out.textContent = it.text || "";
   bot.append(out);
@@ -422,7 +449,13 @@ function historyOf(items) {
   const h = [];
   for (let i = 0; i + 1 < items.length; i++) {
     if (items[i].who === "you" && items[i + 1].who === "bot" && items[i + 1].ok)
-      h.push({ role: "user", content: items[i].text }, { role: "blip", content: items[i + 1].text });
+    {
+      const b = items[i + 1];
+      h.push({ role: "user", content: items[i].text });
+      if (b.search && b.search.result != null)
+        h.push({ role: "blip", content: "search: " + b.search.q }, { role: "result", content: b.search.result });
+      h.push({ role: "blip", content: b.text });
+    }
   }
   return h;
 }
@@ -455,7 +488,7 @@ async function send(prompt) {
   const bad = unknownChars(prompt);
   const temp = +$("temp").value, tokens = +$("tokens").value;
   const req = chat
-    ? { url: "/api/chat", body: { ckpt: current.name, temperature: temp, tokens,
+    ? { url: "/api/chat", body: { ckpt: current.name, temperature: temp, tokens, search: $("searchOn").checked,
           messages: [...history, { role: "user", content: prompt }] } }
     : { url: "/api/generate", body: { ckpt: current.name, prompt, temperature: temp, tokens,
           stop_newline: $("stopNl").checked } };
@@ -470,12 +503,30 @@ async function send(prompt) {
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(req.body),
     });
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
-    dropped = +(res.headers.get("X-Dropped-Turns") || 0);
     const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "", tool = null;
+    const onEvent = ev => {
+      if (ev.t != null) out.textContent += ev.t;
+      else if (ev.dropped != null) dropped = ev.dropped;
+      else if (ev.search != null) { it.search = { q: ev.search }; tool = toolEl(it); bot.insertBefore(tool, out); }
+      else if (ev.result != null) {
+        it.search.result = ev.result; it.search.url = ev.url;
+        const t2 = toolEl(it); tool.replaceWith(t2); tool = t2;
+      }
+    };
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      out.textContent += dec.decode(value, { stream: true });
+      const chunk = dec.decode(value, { stream: true });
+      if (!chat) out.textContent += chunk;
+      else {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+          if (line.trim()) onEvent(JSON.parse(line));
+        }
+      }
       if (session === s) $("scroll").scrollTop = $("scroll").scrollHeight;
     }
     it.ok = true;
@@ -514,7 +565,11 @@ function exportChat() {
   if (!s.items.length) return toast("this chat is empty");
   const lines = [`# ${titleOf(s)}`, `# model: ${s.model}`, ""];
   if (models.find(m => m.name === s.model)?.system_prompt) lines.push("system: " + current.system_prompt);
-  s.items.forEach(i => lines.push(i.who === "you" ? "you: " + i.text : "blip: " + (i.echo || "") + i.text));
+  s.items.forEach(i => {
+    if (i.who === "you") return lines.push("you: " + i.text);
+    if (i.search) lines.push("blip: search: " + i.search.q, "result: " + (i.search.result ?? "") + (i.search.url ? "  (" + i.search.url + ")" : ""));
+    lines.push("blip: " + (i.echo || "") + i.text);
+  });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain" }));
   a.download = (titleOf(s).replace(/[^\w\- ]+/g, "").trim() || "chat") + ".txt";
@@ -534,7 +589,7 @@ const KEYS = [
   ["↑ (empty box)", "edit your last message"], ["/", "commands (in the box) · focus the box"],
   [ALT + "N", "new chat"], [ALT + "↑ / " + ALT + "↓", "previous / next chat"],
   [ALT + "R  or  F2", "rename chat"], [ALT + "⇧⌫", "delete chat"], [ALT + "⇧R", "retry last reply"],
-  [ALT + "B", "show / hide chat list"], [ALT + "M", "pick model"],
+  [ALT + "B", "show / hide chat list"], [ALT + "S", "web search on / off"], [ALT + "M", "pick model"],
   [ALT + "[ / " + ALT + "]", "temperature down / up"], [(MAC ? "⌘" : "Ctrl+") + "/  or  ?", "this help"],
 ];
 
@@ -570,6 +625,10 @@ const COMMANDS = [
       const m = models.find(m => m.name === a) || models.find(m => m.name.includes(a || "\0"));
       if (!m) return toast("models: " + models.map(m => m.name.replace(/^ckpt_|\.pt$/g, "")).join(", "));
       newSession(m.name); toast("model " + m.name); } },
+  { name: "search", args: "[on|off]", help: "turn web search on or off", run: a => {
+      if (!current.can_search) return toast("this model can't search · try chat_v1.2");
+      setSearch(a ? /^(on|1|yes)$/i.test(a) : !$("searchOn").checked);
+      toast("web search " + ($("searchOn").checked ? "on" : "off")); } },
   { name: "export", help: "download this chat as a .txt file", run: exportChat },
   { name: "help", help: "show shortcuts and commands", run: showHelp },
 ];
@@ -666,6 +725,7 @@ document.addEventListener("keydown", e => {
       Backspace: () => e.shiftKey && deleteSession(session),
       KeyB: () => document.body.classList.toggle("no-side"),
       KeyM: () => $("model").focus(),
+      KeyS: () => runCommand("/search"),
       BracketLeft: () => { setTemp(+$("temp").value - 0.05); toast("temp " + (+$("temp").value).toFixed(2)); },
       BracketRight: () => { setTemp(+$("temp").value + 0.05); toast("temp " + (+$("temp").value).toFixed(2)); },
     }[e.code];
@@ -686,6 +746,8 @@ $("model").addEventListener("change", e => {
 $("newChat").addEventListener("click", () => newSession(current.name));
 $("toggleSide").addEventListener("click", () => document.body.classList.toggle("no-side"));
 $("helpLink").addEventListener("click", showHelp);
+$("searchOn").checked = localStorage.getItem("blip.search") !== "0";
+$("searchOn").addEventListener("change", e => setSearch(e.target.checked));
 $("helpClose").addEventListener("click", () => $("help").close());
 $("help").addEventListener("close", () => $("input").focus());
 $("temp").addEventListener("input", e => $("tempOut").textContent = (+e.target.value).toFixed(2));
